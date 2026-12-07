@@ -34,7 +34,7 @@ module Orchestrator
       METHODS = %w[
         ping
         provision_worktree base_branch_problem branch_exists? branch_merged? verify_job_finished!
-        worktree_registered? release_worktree remove_worktree reclaim_worktrees origin_url check_repository
+        worktree_registered? release_worktree prepare_handoff remove_worktree reclaim_worktrees origin_url check_repository
         ensure_checkout
         check_projects_dir check_project create_project
         switch_checkout checkout_branch open_checkout_workspace

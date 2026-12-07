@@ -142,6 +142,15 @@ module Orchestrator
       url.to_s.strip.delete_suffix("/")
     end
 
+    # A headless run's named herdr session (Runner::HerdrSessions) is a real
+    # herdr server, so a sandbox starts or stops one only with real herdr
+    # opted in; otherwise it uses fake ones under its root.
+    def guard_real_herdr_session!
+      return if !enabled? || real_herdr?
+
+      raise Violation, "sandbox refuses to start or stop a real named herdr session without --real-herdr"
+    end
+
     # Only a process started by the fake herdr may be signalled: a copied
     # database's run_sessions.pid belongs to a real agent on this machine.
     # With real herdr, the sandbox's own sessions run real CLIs, and a pid one

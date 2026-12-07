@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_27_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_120000) do
   create_table "lobbies", force: :cascade do |t|
     t.integer "workspace_id", null: false
     t.string "branch", null: false
@@ -81,6 +81,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_27_120000) do
     t.datetime "finalization_ready_at"
     t.datetime "finalization_completed_at"
     t.text "finalization_error"
+    t.string "herdr_session"
+    t.json "handoff"
     t.index ["capability_token_digest"], name: "index_run_sessions_on_capability_token_digest", unique: true
     t.index ["run_id"], name: "index_run_sessions_on_one_live_session_per_run", unique: true, where: "ended_at IS NULL"
     t.index ["run_id"], name: "index_run_sessions_on_run_id"
@@ -123,6 +125,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_27_120000) do
     t.json "dependency_run_ids", default: [], null: false
     t.integer "runner_id", null: false
     t.text "stop_reason"
+    t.string "execution_mode", default: "interactive", null: false
+    t.string "finish_policy", default: "operator_review", null: false
+    t.json "job_config", default: {}, null: false
+    t.string "handoff_from_run_id"
+    t.string "expected_base_sha"
+    t.string "handoff_key"
+    t.index ["handoff_key"], name: "index_runs_on_handoff_key", unique: true
     t.index ["run_id"], name: "index_runs_on_run_id", unique: true
     t.index ["runner_id"], name: "index_runs_on_runner_id"
     t.index ["status"], name: "index_runs_on_status"

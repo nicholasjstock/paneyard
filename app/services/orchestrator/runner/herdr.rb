@@ -156,7 +156,12 @@ module Orchestrator
       # fake herdr, whatever HERDR_SOCKET_PATH it inherited -- a run session's
       # shell has the operator's real socket in it -- unless it was started
       # with --real-herdr.
+      #
+      # Inside HerdrSessions.within, the named session's own socket instead:
+      # a headless run's session (HerdrSessions follows the same sandbox rule).
       def socket_path
+        session_socket = HerdrSessions.current_socket
+        return session_socket if session_socket
         return Sandbox.herdr_socket_path if Sandbox.enabled? && !Sandbox.real_herdr?
 
         ENV["HERDR_SOCKET_PATH"].presence || File.expand_path("~/.config/herdr/herdr.sock")

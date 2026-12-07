@@ -18,7 +18,12 @@ module McpTools
       "launching. Use after for a genuine order dependency, not to serialise jobs that merely touch the same files. " \
       "Pass runner (a machine, from list_runners where offered) only when the operator names one; by default the job " \
       "runs on your own machine from inside a run, else on a runner with a checkout of the workspace (the local one " \
-      "first). A runner without one clones the repository into its projects directory when the job starts."
+      "first). A runner without one clones the repository into its projects directory when the job starts. " \
+      "Operator-only (/mcp/admin), opt-in: instructions (added to the agent's prompt after Paneyard's own rules), " \
+      "finishPolicy local_handoff (the job commits locally and ends itself with job_finished, no push or merge, saving " \
+      "artifacts and optionally queuing up to `successors` follow-ups from its candidate commit), mode headless (its " \
+      "session runs in a named herdr session of its own, attachable later with the command get_run shows) and " \
+      "timeoutMinutes. Without them a job is interactive and waits for operator review, as always."
     input_schema(
       properties: {
         task: { type: "string" },
@@ -30,13 +35,25 @@ module McpTools
           type: "array", items: { type: "string" },
           description: "runIds of jobs in the same workspace and baseBranch, not failed or stopped, whose work must be merged into baseBranch before this one starts."
         },
-        runner: { type: "string", description: "Name of the runner (machine) to run it on; only when the operator names one." }
+        runner: { type: "string", description: "Name of the runner (machine) to run it on; only when the operator names one." },
+        instructions: { type: "string", description: "Caller instructions for the agent's prompt, as their own section after Paneyard's worktree, authorization and reporting rules and before the task. Cannot override those rules." },
+        finishPolicy: { type: "string", enum: Run::FINISH_POLICIES, description: "operator_review (default): report and wait for the operator. local_handoff: authorizes local commits and a self-finish through job_finished, with no push or merge." },
+        mode: { type: "string", enum: Run::EXECUTION_MODES, description: "interactive (default): a workspace in the operator's herdr. headless: a dedicated named herdr session nobody sees until they attach (get_run's session.attach)." },
+        artifacts: { type: "array", items: { type: "string" }, description: "local_handoff: worktree-relative paths or globs saved as the run's artifacts when it finishes (ignored by git or not)." },
+        successors: { type: "integer", description: "local_handoff: how many follow-up jobs the session may queue in a chain through job_finished (default 0)." },
+        timeoutMinutes: { type: "integer", description: "End the session as failed if it still holds its slot this long after starting (headless default 240)." }
       },
       required: %w[task]
     )
 
-    def self.call(task:, server_context:, workspace: nil, baseBranch: nil, driver: nil, model: nil, after: nil, runner: nil)
+    def self.call(task:, server_context:, workspace: nil, baseBranch: nil, driver: nil, model: nil, after: nil, runner: nil,
+                  instructions: nil, finishPolicy: nil, mode: nil, artifacts: nil, successors: nil, timeoutMinutes: nil)
       raise ArgumentError, "task is required" if task.blank?
+
+      configuration = Orchestrator::JobConfig.build!(
+        instructions:, finish_policy: finishPolicy, mode:, artifacts:, successors:, timeout_minutes: timeoutMinutes,
+        from_run: WorkspaceResolution.caller_run(server_context).present?
+      )
 
       target = WorkspaceResolution.resolve!(server_context:, workspace:, explicit: true)
       machine = Orchestrator::RunRunner.choose!(target, runner, caller_run: WorkspaceResolution.caller_run(server_context))
@@ -50,7 +67,8 @@ module McpTools
         runner: machine,
         run_id: "run-#{Time.current.strftime('%Y%m%d-%H%M%S')}-#{SecureRandom.hex(2)}",
         task:, base_branch:, launcher_variant: driver.presence || "claude", model: model.to_s.strip.presence,
-        target_root: planned_root(target, machine), status: "queued", launched_by: "mcp", dependency_run_ids: dependencies.map(&:run_id)
+        target_root: planned_root(target, machine), status: "queued", launched_by: "mcp", dependency_run_ids: dependencies.map(&:run_id),
+        **configuration
       )
       run.worktree_name = Orchestrator::GitWorktree.name_for(run)
       run.save!
@@ -75,9 +93,15 @@ module McpTools
       if machine.max_concurrent_runs
         response[:runner_capacity] = { limit: machine.max_concurrent_runs, in_flight: Orchestrator::RunConcurrency.in_flight_on(machine) }
       end
+      # Only for a job configured beyond the defaults (JobConfig).
+      if run.headless? || run.local_handoff? || run.job_config.present?
+        response.merge!(mode: run.execution_mode, finish_policy: run.finish_policy, job_config: run.job_config.presence)
+      end
       # The runner has no checkout yet: it clones one when the run launches.
       response[:clones_at_launch] = true unless target.checkout_for(machine)
       ToolResponse.structured(response)
+    rescue Orchestrator::JobConfig::Invalid => error
+      ToolResponse.error(error.message, code: "job_config_invalid")
     rescue Orchestrator::RunDependencies::Invalid => error
       ToolResponse.error(error.message, code: "dependency_invalid")
     rescue Orchestrator::RunRunner::Invalid => error

@@ -23,6 +23,9 @@
 # rather than failing to connect.)
 require "tmpdir"
 ENV["HERDR_SOCKET_PATH"] = File.join(Dir.tmpdir, "paneyard-specs-have-no-herdr.sock")
+# Nor can a spec start or stop a real named herdr session (a headless run's,
+# Orchestrator::Runner::HerdrSessions): tag it :fake_herdr for fake ones.
+ENV["PANEYARD_HERDR_BIN"] = File.join(Dir.tmpdir, "paneyard-specs-have-no-herdr")
 # Specs describe the real instance; sandbox behaviour is opted into per spec.
 ENV.delete("PANEYARD_SANDBOX")
 ENV.delete("PANEYARD_SANDBOX_ROOT")

@@ -249,6 +249,15 @@ Paneyard still never commits, pushes or merges: the bundle carries only commits 
 
 **Queued behind.** `queue_run` and `reopen_session` answer with `queuedBehind`: how many older queued runs, in any workspace, the dispatcher would start first (`Orchestrator::RunQueue`, the same rules `RunDispatchJob` uses). A run waiting or blocked on its own `after` is not counted, since it will not delay this one.
 
+**Unattended jobs.** `queue_run` on `/mcp/admin` can also give a job:
+
+- its own prompt `instructions`;
+- `finishPolicy: local_handoff`: it commits locally and ends itself with `job_finished`, saving artifacts and optionally queuing a successor from its candidate commit, with no push or merge;
+- `mode: headless`: its session runs in a named herdr session you can attach to later with `herdr session attach <name>`;
+- `timeoutMinutes`.
+
+See [Unattended jobs](./unattended-jobs.md).
+
 If a session dies without reporting (pane closed, CLI crashed), `RunSessionReconcileJob` notices within about 30 seconds and frees the slot.
 
 There is no cost or token accounting for sessions: they are real interactive terminal UIs, not structured-output batch jobs.

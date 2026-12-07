@@ -20,10 +20,15 @@ module Orchestrator
       repository_path = WorkspaceCheckout.ensure!(run.workspace, run.runner)
       # Queued before the clone, its root was only where the clone would go.
       run.update!(target_root: repository_path) if run.branch_name.blank? && run.target_root != repository_path
-      result = Runner.for(run).provision_worktree(
+      options = {
         repository_path:, branch: run.branch_name.presence || "paneyard/#{name}",
         base_branch: run.base_branch, label: name, current_target_root: current
-      )
+      }
+      # Only when set, so a runner that predates them is asked exactly what
+      # it always was.
+      options[:expected_base_sha] = run.expected_base_sha if run.expected_base_sha.present?
+      options[:herdr_session] = session.herdr_session if session.herdr_session.present?
+      result = Runner.for(run).provision_worktree(**options)
 
       session.update!(
         herdr_workspace_id: result.fetch("workspace_id"), herdr_tab_id: result.fetch("tab_id"),
@@ -32,7 +37,8 @@ module Orchestrator
       return run if result.fetch("reused")
 
       # A reopened run's worktree, made again on its existing branch, has no
-      # new base: the one it started from stands.
+      # new base: the one it started from stands. A successor's is the
+      # handed-off commit (expected_base_sha).
       run.update!(
         worktree_name: name, source_root: result.fetch("repository_path"), branch_name: result.fetch("branch"),
         base_sha: result.fetch("base_sha") || run.base_sha, target_root: result.fetch("target_root")

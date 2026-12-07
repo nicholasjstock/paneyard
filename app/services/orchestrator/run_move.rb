@@ -106,7 +106,7 @@ module Orchestrator
     # starting. For showing the option (get_run's moveTo); call re-checks,
     # including whether its session is still working.
     def destinations(run)
-      return [] if run.branch_name.blank?
+      return [] if run.branch_name.blank? || run.headless?
       return [] if run.live_session.nil? && run.status.in?(Run::SESSION_ACTIVE_STATUSES)
       return [] if run.live_session&.status == "starting"
 
@@ -131,6 +131,9 @@ module Orchestrator
     end
 
     def check!(run, force:)
+      # import_run opens the moved worktree in the operator's herdr, not a
+      # named session; not supported for headless runs yet.
+      raise NotMovable, "Run #{run.run_id} is headless; moving a headless run between runners is not supported." if run.headless?
       raise NotMovable, "Run #{run.run_id} has no branch yet (its session never started), so there is no work to move." if run.branch_name.blank?
 
       session = run.live_session

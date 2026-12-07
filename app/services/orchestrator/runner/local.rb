@@ -33,7 +33,9 @@ module Orchestrator
       # That this runner answers, and which machine it is on: what
       # registering a remote runner checks first (register_runner).
       def ping
-        { "hostname" => Socket.gethostname, "runtime_root" => runtime_root }
+        # capabilities: what this runner's code can do that an older one's
+        # could not; "herdr_sessions" is headless runs (HerdrSessions).
+        { "hostname" => Socket.gethostname, "runtime_root" => runtime_root, "capabilities" => %w[herdr_sessions local_handoff] }
       end
 
       # --- Worktrees --------------------------------------------------------
@@ -47,8 +49,20 @@ module Orchestrator
       # worktree on it as it is. Returns { "repository_path",
       # "target_root", "branch", "base_sha", "reused", "workspace_id",
       # "tab_id", "pane_id" }.
-      def provision_worktree(repository_path:, branch:, base_branch:, label:, current_target_root: nil)
-        Worktrees.provision!(repository_path:, branch:, base_branch:, label:, current_target_root:)
+      #
+      # `herdr_session` (a headless run) does all of it in that named herdr
+      # session, started first if need be, instead of the operator's herdr;
+      # the ids come back qualified with its name (HerdrSessions), plus
+      # "herdr_session". `expected_base_sha` starts a new branch at that
+      # commit of base_branch (a local handoff's successor).
+      def provision_worktree(repository_path:, branch:, base_branch:, label:, current_target_root: nil, expected_base_sha: nil, herdr_session: nil)
+        options = { repository_path:, branch:, base_branch:, label:, current_target_root:, expected_base_sha: }
+        return Worktrees.provision!(**options) if herdr_session.blank?
+
+        HerdrSessions.ensure!(herdr_session, log_dir: File.join(runtime_root, "herdr-sessions", herdr_session))
+        result = HerdrSessions.within(herdr_session) { Worktrees.provision!(**options) }
+        HerdrSessions.mark_worktree!(result.fetch("target_root"), herdr_session)
+        qualify(herdr_session, result).merge("herdr_session" => herdr_session)
       end
 
       # nil when a run can start from `branch`, else { "code", "message" }.
@@ -79,8 +93,23 @@ module Orchestrator
       # Removes `path` if it is clean and its HEAD is in base_branch or on a
       # remote branch. With branch supplied for explicit finalization, verifies
       # the actual run tip/base or push destination before removal.
-      def release_worktree(repository_path:, path:, base_branch:, branch: nil)
-        Worktrees.release(repository_path:, path:, base_branch:, branch:)
+      # With handoff_commit (a local handoff), the candidate commit on
+      # `branch` and the artifact paths already saved (`keep_paths`) are what
+      # must be safe instead (Worktrees.release).
+      def release_worktree(repository_path:, path:, base_branch:, branch: nil, handoff_commit: nil, keep_paths: [], saved: {})
+        Worktrees.release(repository_path:, path:, base_branch:, branch:, handoff_commit:, keep_paths:, saved:)
+      end
+
+      # A local handoff (Runner::Handoff): checks the worktree is on its
+      # branch's tip with nothing uncommitted outside `artifacts`, and saves
+      # those beside the run's runtime files. Returns { "commit", "branch",
+      # "base_branch", "merge_base", "commits_ahead", "artifacts",
+      # "artifacts_dir" }.
+      def prepare_handoff(run_id:, repository_path:, path:, branch:, base_branch:, artifacts: [], commit: nil)
+        if commit.present?
+          Handoff.verify!(repository_path:, path:, branch:, artifacts:, commit:)
+        end
+        Handoff.prepare(runtime_root:, run_id:, repository_path:, path:, branch:, base_branch:, artifacts:)
       end
 
       # Removes `path`; refuses a dirty worktree unless `force`.
@@ -176,7 +205,9 @@ module Orchestrator
       # Returns { "workspace_id", "tab_id", "pane_id", "mcp_config_path",
       # "prompt_path" }.
       def open_session(spec)
-        herdr { SessionLauncher.open(spec, runtime_root:) }
+        session, raw = unqualified_spec(spec)
+        opened = herdr_in(session) { SessionLauncher.open(raw, runtime_root:) }
+        qualify(session, opened)
       end
 
       # Starts the agent in the pane open_session returned. Returns { "pid",
@@ -185,14 +216,21 @@ module Orchestrator
       # A launch whose every start lost it raises SessionLauncher::PromptLost,
       # a LaunchError with the records in #lost_prompts.
       def launch_agent(spec, pane_id:, mcp_config_path:)
-        herdr { SessionLauncher.launch(spec, pane_id:, mcp_config_path:) }
+        session, raw = unqualified_spec(spec)
+        herdr_in(session) { SessionLauncher.launch(raw, pane_id: HerdrSessions.split(pane_id).last, mcp_config_path:) }
       end
 
       # { "agent_status", "cli_session_id" } for the agent in `pane_id`, or nil
       # when herdr says it is gone. Raises Unreachable when herdr never
       # answered, which says nothing about the pane.
+      #
+      # A headless session's pane is gone with its named session: stopped,
+      # crashed or lost to a reboot.
       def agent_state(pane_id)
-        agent = Herdr.agent_get(pane_id)
+        session, pane_id = HerdrSessions.split(pane_id)
+        return nil if session && !HerdrSessions.running?(session)
+
+        agent = session ? HerdrSessions.within(session) { Herdr.agent_get(pane_id) } : Herdr.agent_get(pane_id)
         { "agent_status" => agent["agent_status"], "cli_session_id" => agent.dig("agent_session", "value").presence }
       rescue Herdr::Unreachable => error
         raise Unreachable, error.message
@@ -202,14 +240,19 @@ module Orchestrator
 
       # Submits text to the agent as its own live input.
       def send_prompt(pane_id, text)
-        herdr { Herdr.agent_prompt(pane_id, text) }
+        session, pane_id = HerdrSessions.split(pane_id)
+        herdr_in(session) { Herdr.agent_prompt(pane_id, text) }
         nil
       end
 
       # The pane's newest lines, or nil when it cannot be read.
       def snapshot(pane_id, lines:, source: "recent")
-        Herdr.pane_read(pane_id, source:, lines:)
-      rescue Herdr::Error
+        session, pane_id = HerdrSessions.split(pane_id)
+        return Herdr.pane_read(pane_id, source:, lines:) unless session
+        return nil unless HerdrSessions.running?(session)
+
+        HerdrSessions.within(session) { Herdr.pane_read(pane_id, source:, lines:) }
+      rescue Herdr::Error, Runner::Error
         nil
       end
 
@@ -234,16 +277,26 @@ module Orchestrator
       end
 
       # Closes the herdr workspace and every pane in it. Best effort.
+      #
+      # A headless run's workspace is the whole of its named session, so the
+      # session is stopped with it (which takes every process in it down).
       def close_workspace(workspace_id)
+        return close_workspace!(workspace_id) if HerdrSessions.split(workspace_id).first
+
         Herdr.workspace_close(workspace_id)
         nil
-      rescue Herdr::Error
+      rescue Herdr::Error, Runner::Error
         nil
       end
 
       # Finalization needs failures to be retryable rather than best effort.
       def close_workspace!(workspace_id)
-        herdr { Herdr.workspace_close!(workspace_id) }
+        session, workspace_id = HerdrSessions.split(workspace_id)
+        return herdr { Herdr.workspace_close!(workspace_id) } unless session
+
+        HerdrSessions.within(session) { herdr { Herdr.workspace_close!(workspace_id) } } if HerdrSessions.running?(session)
+        HerdrSessions.stop!(session)
+        nil
       end
 
       # A desktop notification on this machine. Best effort.
@@ -330,6 +383,27 @@ module Orchestrator
       end
 
       private
+
+      # herdr ids that came from a named session are qualified with its name
+      # (HerdrSessions); SessionLauncher and herdr itself want them bare.
+      HERDR_ID_KEYS = %w[workspace_id tab_id pane_id].freeze
+      SPEC_ID_KEYS = %i[herdr_workspace_id herdr_tab_id herdr_pane_id].freeze
+
+      def unqualified_spec(spec)
+        session = spec[:herdr_session].presence || HerdrSessions.split(spec[:herdr_pane_id]).first
+        raw = spec.to_h { |key, value| [ key, SPEC_ID_KEYS.include?(key) ? HerdrSessions.split(value).last : value ] }
+        [ session, raw ]
+      end
+
+      def qualify(session, result)
+        return result if session.blank?
+
+        result.to_h { |key, value| [ key, HERDR_ID_KEYS.include?(key) ? HerdrSessions.qualify(session, value) : value ] }
+      end
+
+      def herdr_in(session, &block)
+        session.present? ? HerdrSessions.within(session) { herdr(&block) } : herdr(&block)
+      end
 
       def herdr
         yield

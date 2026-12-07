@@ -83,6 +83,14 @@ module Orchestrator
 
       options = { repository_path: repository_for(run), path: run.target_root, base_branch: run.base_branch }
       options[:branch] = run.branch_name if finalizing
+      # A local handoff's finalization needs no merge or push: the candidate
+      # commit and the saved artifacts are what must be safe (Runner::Handoff).
+      handoff = run.latest_session&.handoff if finalizing && run.local_handoff?
+      if handoff.present?
+        options[:handoff_commit] = handoff.fetch("commit")
+        options[:keep_paths] = Array(handoff["artifact_patterns"])
+        options[:saved] = Array(handoff["artifacts"]).to_h { |artifact| [ artifact.fetch("path"), artifact.fetch("sha256") ] }
+      end
       Runner.for(run).release_worktree(**options)
     end
 

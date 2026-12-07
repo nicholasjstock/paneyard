@@ -48,7 +48,11 @@ module Orchestrator
       # "reused", "workspace_id", "tab_id", "pane_id" }: the herdr workspace
       # and its root pane, which becomes the agent's. base_sha is nil when
       # reused, or when the branch already existed.
-      def provision!(repository_path:, branch:, base_branch:, label:, current_target_root: nil)
+      #
+      # `expected_base_sha` (a local handoff's successor) starts a new branch
+      # at that commit rather than at base_branch's tip, and only when the
+      # commit is in base_branch, so it is the candidate that was handed off.
+      def provision!(repository_path:, branch:, base_branch:, label:, current_target_root: nil, expected_base_sha: nil)
         repository = Pathname(repository_path)
         Sandbox.guard_path!(repository, "provision a worktree in")
         raise Error, "Repository does not exist: #{repository}" unless repository.directory?
@@ -66,13 +70,31 @@ module Orchestrator
         problem = base_branch_problem(repository, base_branch)
         raise Error, "Base branch `#{base_branch}`: #{problem.fetch('message')}" if problem
 
-        created = Herdr.worktree_create(cwd: repository.to_s, branch:, base: base_branch, label:, focus: false)
+        base = expected_base!(repository, base_branch, expected_base_sha)
+        created = Herdr.worktree_create(cwd: repository.to_s, branch:, base:, label:, focus: false)
         path = created.dig("worktree", "path")
         provisioned(repository, created, branch:, base_sha: path && git!(Pathname(path), "rev-parse", "HEAD").strip, reused: false)
       rescue Sandbox::Violation => error
         raise Error, error.message
       rescue Herdr::Error => error
         raise Error, "herdr could not create the worktree: #{error.message}"
+      end
+
+      # The ref a new run branch starts from: base_branch, or the handed-off
+      # commit, which has to be in it.
+      def expected_base!(repository, base_branch, expected_base_sha)
+        return base_branch if expected_base_sha.blank?
+        raise Error, "expected base commit #{expected_base_sha.inspect} is not a commit id" unless expected_base_sha.to_s.match?(/\A\h{7,64}\z/)
+
+        commit = git!(repository, "rev-parse", "--verify", "--quiet", "#{expected_base_sha}^{commit}").strip
+        unless git_success?(repository, "merge-base", "--is-ancestor", commit, "refs/heads/#{base_branch}")
+          raise Error, "expected base commit #{expected_base_sha} is not in `#{base_branch}` any more; the handed-off candidate was rewritten"
+        end
+        commit
+      rescue Error => error
+        raise if error.message.start_with?("expected base commit")
+
+        raise Error, "expected base commit #{expected_base_sha} is not in #{repository}"
       end
 
       def provisioned(repository, herdr_result, branch:, base_sha:, reused:)
@@ -249,11 +271,25 @@ module Orchestrator
       end
 
       # Removes `path` when nothing in it would be lost; returns whether it did.
-      def release(repository_path:, path:, base_branch:, branch: nil)
+      #
+      # A local handoff (`handoff_commit`) needs no merge or push: the branch
+      # keeps the candidate, so the worktree goes once HEAD is that commit and
+      # nothing else is in it -- uncommitted, untracked or ignored -- but the
+      # `keep_paths` already saved as artifacts, each file still identical to
+      # its saved copy (`saved`: { path => sha256 }), which is what makes
+      # forcing git past those files safe. Anything more keeps it, for the
+      # operator, and returns false.
+      def release(repository_path:, path:, base_branch:, branch: nil, handoff_commit: nil, keep_paths: [], saved: {})
         repository = Pathname(repository_path)
         path = Pathname(path)
         return false unless registered?(repository_path: repository, path:)
-        if branch
+        if handoff_commit
+          Handoff.verify!(repository_path: repository, path:, branch:, commit: handoff_commit, artifacts: keep_paths)
+          return false unless Handoff.only_saved_artifacts?(path, keep_paths, saved)
+
+          remove!(repository, path, force: true)
+          return true
+        elsif branch
           verify_job_finished!(repository_path: repository, path:, branch:, base_branch:)
         else
           return false unless work_saved?(path, repository:, base_branch:)
@@ -335,8 +371,23 @@ module Orchestrator
 
       # herdr removes only a worktree whose workspace is open, so open it first
       # (worktree.open returns it if it already is); removing it closes it.
+      #
+      # A headless run's worktree was made in its own named herdr session
+      # (HerdrSessions), which has it open while it runs; once that session
+      # is stopped no herdr has it, and git removes it, never the operator's
+      # herdr.
       def remove!(repository, path, force: false)
         guard_sandbox!(repository)
+        session = HerdrSessions.worktree_session(path)
+        if session
+          return HerdrSessions.within(session) { remove_with_herdr!(repository, path, force:) } if HerdrSessions.running?(session)
+
+          return git!(repository, "worktree", "remove", *("--force" if force), path.to_s)
+        end
+        remove_with_herdr!(repository, path, force:)
+      end
+
+      def remove_with_herdr!(repository, path, force: false)
         opened = Herdr.worktree_open(cwd: repository.to_s, path: path.to_s, focus: false)
         Herdr.worktree_remove(opened.fetch("workspace").fetch("workspace_id"), force:)
       rescue Herdr::Error => error

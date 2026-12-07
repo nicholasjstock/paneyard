@@ -47,11 +47,12 @@ module Orchestrator
       capability_token, digest = RunSession.issue_capability
       session = run.run_sessions.create!(
         driver: run.launcher_variant, model: run.model.presence || DefaultModels.for(run.launcher_variant),
-        status: "starting", capability_token_digest: digest
+        status: "starting", capability_token_digest: digest, herdr_session: (herdr_session_name(run) if run.headless?)
       )
 
       begin
         runner = runner_for(session)
+        require_headless_support!(runner, run) if run.headless?
         # herdr makes the worktree and its workspace in one call; both are
         # recorded before anything else, so a launch that fails -- or a worker
         # that dies mid-launch -- still leaves a pane to read, a workspace to
@@ -98,6 +99,21 @@ module Orchestrator
       end
     end
 
+    # A headless run's own named herdr session: short, since herdr's socket
+    # path under it has to fit a Unix socket's ~108 bytes (HerdrSessions).
+    def herdr_session_name(run)
+      "pyd-#{run.run_id.delete_prefix('run-').downcase.gsub(/[^a-z0-9-]/, '-')}".first(40)
+    end
+
+    # A remote runner running older code would not know what to do with a
+    # herdr_session: say so instead of failing somewhere obscure.
+    def require_headless_support!(runner, run)
+      return if Array(runner.ping["capabilities"]).include?("herdr_sessions")
+
+      raise Runner::LaunchError, "runner #{run.runner.name} does not support headless runs (named herdr sessions); " \
+        "update Paneyard there, or queue the run in interactive mode"
+    end
+
     # A resumed CLI that cannot find its conversation exits at once -- both
     # confirmed live: claude's `--resume <id>` and codex's `resume <id>` print
     # that there is no such session and quit -- which the launch reports as an
@@ -138,7 +154,10 @@ module Orchestrator
         layout: WorkspaceLayout.for(run.workspace),
         herdr_workspace_id: session.herdr_workspace_id,
         herdr_tab_id: session.herdr_tab_id,
-        herdr_pane_id: session.herdr_pane_id
+        herdr_pane_id: session.herdr_pane_id,
+        # A headless run's named herdr session (Runner::HerdrSessions); absent
+        # otherwise, so an interactive spec is what it always was.
+        **(session.herdr_session.present? ? { herdr_session: session.herdr_session } : {})
       }
     end
 
@@ -243,6 +262,7 @@ module Orchestrator
       return session if session.ended?
       return session if session.status == "starting" && session.created_at > STARTING_GRACE.ago
       return mark_pane_lost!(session) if session.pane_gone?
+      return time_out!(session) if timed_out?(session)
 
       # Raises Runner::Unreachable if herdr never answered at all -- a socket
       # blip or a restart, not confirmation the pane is gone -- so that
@@ -263,6 +283,22 @@ module Orchestrator
       # must be released -- no further report can arrive.
       mark_process_lost!(session) unless process_alive?(session)
       session
+    end
+
+    # The caller's timeoutMinutes (JobConfig; headless runs get a default):
+    # a session still holding its slot that long is ended. Not one already
+    # finishing itself through job_finished.
+    def timed_out?(session)
+      minutes = session.run.timeout_minutes
+      minutes && session.started_at && session.finalization_requested_at.nil? && session.started_at < minutes.minutes.ago
+    end
+
+    def time_out!(session)
+      minutes = session.run.timeout_minutes
+      summary = "Paneyard ended this session: it was still holding its slot #{minutes} minutes after it started " \
+        "(timeoutMinutes #{minutes}). Its worktree and branch are kept by the usual rules; reopen the run to carry on."
+      session.run.checkpoints.create!(run_session: session, outcome: "failed", summary:)
+      finish!(session, outcome: "failed", result: summary)
     end
 
     def snapshot(session, lines: 60, source: "recent")

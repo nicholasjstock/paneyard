@@ -60,6 +60,12 @@ class RunSession < ApplicationRecord
   # True once herdr no longer knows the pane, which is the one signal that
   # cannot be recovered from -- the operator closed it by hand, or the whole
   # herdr server restarted.
+  # Lives in its own named herdr session (a headless run), which
+  # `herdr session attach <name>` opens.
+  def headless?
+    herdr_session.present?
+  end
+
   def pane_gone?
     herdr_pane_id.blank?
   end

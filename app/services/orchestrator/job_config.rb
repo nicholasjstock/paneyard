@@ -1,0 +1,108 @@
+module Orchestrator
+  # A caller's per-run configuration, checked and normalised once, when the
+  # run is queued (queue_run) or a local handoff queues its successor
+  # (JobFinalization), and stored on the run (runs.execution_mode,
+  # runs.finish_policy, runs.job_config), which is what get_run shows and what
+  # every prompt of the run -- first launch, reopen, resume -- is composed from.
+  #
+  # What a caller can set, and nothing else:
+  #
+  #   instructions    free text added to the agent's prompt as its own section,
+  #                   after Paneyard's worktree, authorization and reporting
+  #                   rules and before the task (RunPrompt). It cannot remove
+  #                   or replace those rules.
+  #   finishPolicy    operator_review (default): the session reports and waits,
+  #                   and only the operator ends it (job_finished only on an
+  #                   explicit request, after a merge or push). local_handoff:
+  #                   the caller authorizes the session to commit locally on
+  #                   its own branch and end itself with job_finished, which
+  #                   records the candidate commit and saves the artifacts --
+  #                   no push or merge, which stay the operator's.
+  #   mode            interactive (default) or headless: the same CLI session,
+  #                   in a dedicated named herdr session nobody sees until they
+  #                   attach (`herdr session attach <name>`).
+  #   artifacts       worktree paths or globs local_handoff saves.
+  #   successors      how many follow-up jobs a local handoff may queue, in a
+  #                   chain (each successor gets one fewer).
+  #   timeoutMinutes  ends a session still holding its slot after this long.
+  #
+  # Unattended authority (headless, local_handoff, successors) is the
+  # operator's to grant, so only /mcp/admin can ask for it; a run session can
+  # pass it on only as a successor, within its own workspace and budget.
+  module JobConfig
+    class Invalid < ArgumentError; end
+
+    module_function
+
+    MAX_INSTRUCTIONS = 20_000
+    MAX_ARTIFACTS = 50
+    MAX_SUCCESSORS = 10
+    MAX_TIMEOUT_MINUTES = 7 * 24 * 60
+    # A headless session nobody is watching gets a ceiling unless the caller
+    # names one.
+    DEFAULT_HEADLESS_TIMEOUT_MINUTES = 240
+
+    # Returns the run attributes: { execution_mode:, finish_policy:, job_config: }.
+    def build!(instructions: nil, finish_policy: nil, mode: nil, artifacts: nil, successors: nil, timeout_minutes: nil, from_run: false)
+      mode = mode.presence || "interactive"
+      finish_policy = finish_policy.presence || "operator_review"
+      raise Invalid, "mode must be one of #{Run::EXECUTION_MODES.join(', ')}" unless Run::EXECUTION_MODES.include?(mode)
+      raise Invalid, "finishPolicy must be one of #{Run::FINISH_POLICIES.join(', ')}" unless Run::FINISH_POLICIES.include?(finish_policy)
+
+      instructions = instructions.to_s.strip
+      raise Invalid, "instructions are limited to #{MAX_INSTRUCTIONS} characters" if instructions.length > MAX_INSTRUCTIONS
+
+      artifacts = artifact_patterns!(artifacts)
+      successors = integer!(successors, "successors", 0..MAX_SUCCESSORS) || 0
+      timeout_minutes = integer!(timeout_minutes, "timeoutMinutes", 1..MAX_TIMEOUT_MINUTES)
+      timeout_minutes ||= DEFAULT_HEADLESS_TIMEOUT_MINUTES if mode == "headless"
+
+      if finish_policy != "local_handoff" && (artifacts.any? || successors.positive?)
+        raise Invalid, "artifacts and successors need finishPolicy local_handoff"
+      end
+      if from_run && (mode != "interactive" || finish_policy != "operator_review")
+        raise Invalid, "only the operator (/mcp/admin) can queue a headless or local_handoff job; a run session hands " \
+          "off through job_finished's successor when its own job allows it"
+      end
+
+      {
+        execution_mode: mode, finish_policy:,
+        job_config: {
+          "instructions" => instructions.presence, "artifacts" => artifacts.presence,
+          "successors" => (successors if successors.positive?), "timeout_minutes" => timeout_minutes
+        }.compact
+      }
+    end
+
+    # What a local handoff's successor inherits: the same mode, policy,
+    # instructions and artifacts, and one fewer successor.
+    def for_successor(run)
+      config = run.job_config.merge("successors" => run.successor_budget - 1)
+      config.delete("successors") unless config["successors"].positive?
+      { execution_mode: run.execution_mode, finish_policy: run.finish_policy, job_config: config }
+    end
+
+    # Relative paths inside the worktree, or globs of them; never absolute and
+    # never climbing out of it.
+    def artifact_patterns!(artifacts)
+      patterns = Array(artifacts).map { |pattern| pattern.to_s.strip }.reject(&:empty?).uniq
+      raise Invalid, "at most #{MAX_ARTIFACTS} artifacts" if patterns.size > MAX_ARTIFACTS
+
+      patterns.each do |pattern|
+        if pattern.start_with?("/", "~") || pattern.split("/").include?("..") || pattern.include?("\\") || pattern.include?("\0")
+          raise Invalid, "artifact #{pattern.inspect} must be a path inside the worktree, relative to it"
+        end
+      end
+      patterns
+    end
+
+    def integer!(value, name, range)
+      return nil if value.nil? || value == ""
+
+      number = Integer(value, exception: false)
+      raise Invalid, "#{name} must be an integer in #{range.min}..#{range.max}" unless number && range.cover?(number)
+
+      number
+    end
+  end
+end

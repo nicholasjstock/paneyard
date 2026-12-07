@@ -1025,10 +1025,17 @@ module PaneyardPlugin
         say dim(run["worktree"]) if run["worktree"]
         say "Launch error: #{run['launchError']}" if run["launchError"]
         say run["stopReason"] if run["stopReason"]
+        # A headless job lives in a named herdr session of its own, which a
+        # herdr pane cannot attach to (herdr refuses to nest): say how.
+        attach = session["attach"]
+        if attach
+          say "Headless: attach from a terminal outside herdr with `#{attach['command']}`; ctrl+b q detaches and leaves it running."
+          say dim(attach["note"]) if attach["note"]
+        end
         show_report(run)
         say ""
         options = []
-        options << "f to go to its herdr workspace" if live && session["herdrWorkspace"]
+        options << "f to go to its herdr workspace" if live && session["herdrWorkspace"] && !attach
         options << "c to close its session" if live
         options << "o to reopen its session" if run["reopenable"]
         move_to = Array(run["moveTo"])
@@ -1042,7 +1049,7 @@ module PaneyardPlugin
         when nil, "q" then return :quit
         when "b" then return :back
         when "f"
-          next unless live && session["herdrWorkspace"]
+          next unless live && session["herdrWorkspace"] && !attach
 
           go_to(session["herdrWorkspace"], "Job #{run.fetch('runId')}")
           return :quit

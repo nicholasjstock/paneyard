@@ -395,6 +395,19 @@ RSpec.describe PaneyardPlugin::Cli do
       expect(out.string).to include("Released.")
     end
 
+    it "shows a headless job's attach command instead of going to a herdr workspace" do
+      headless = child.merge("status" => "running", "mode" => "headless", "session" => {
+        "live" => true, "herdrWorkspace" => "pyd-1//w1",
+        "attach" => { "command" => "herdr session attach pyd-1", "runner" => "local" }
+      })
+      allow(client).to receive(:run).with(child["runId"], workspace: "app").and_return(headless)
+
+      run_cli("runs-ui", input: "1\nq\n")
+
+      expect(out.string).to include("attach from a terminal outside herdr with `herdr session attach pyd-1`", "ctrl+b q detaches")
+      expect(out.string).not_to include("f to go to its herdr workspace")
+    end
+
     it "offers to cancel a queued run, and cancels it once confirmed" do
       allow(client).to receive(:run).with(child["runId"], workspace: "app").and_return(child)
       allow(client).to receive(:cancel).and_return("runId" => child["runId"], "status" => "stopped")
