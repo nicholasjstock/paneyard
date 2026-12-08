@@ -56,6 +56,8 @@ module Orchestrator
       MARKER = "paneyard-herdr-session".freeze
       # Variables a herdr pane sets that make herdr think it is nested.
       HERDR_ENV = %w[HERDR_BIN_PATH HERDR_ENV HERDR_PANE_ID HERDR_SOCKET_PATH HERDR_TAB_ID HERDR_WORKSPACE_ID].freeze
+      # The environment Paneyard runs its own Rails in, never a session's.
+      PANEYARD_RUBY_ENV = %w[RAILS_ENV RACK_ENV].freeze
 
       class << self
         # An object answering start(name, socket_path) and stop(name,
@@ -191,11 +193,12 @@ module Orchestrator
       end
 
       # In its own process group, so stopping Paneyard (bin/service, the
-      # plugin daemon) does not take its sessions down with it.
+      # plugin daemon) does not take its sessions down with it. Its panes
+      # inherit its environment, so it gets session_env, not Paneyard's own.
       def start_real(name, log)
         Sandbox.guard_real_herdr_session!
-        pid = Process.spawn(clean_env, herdr_bin, "--session", name, "server",
-          in: File::NULL, out: [ log, "a" ], err: [ :child, :out ], pgroup: true)
+        pid = Process.spawn(session_env, herdr_bin, "--session", name, "server",
+          in: File::NULL, out: [ log, "a" ], err: [ :child, :out ], pgroup: true, unsetenv_others: true)
         Process.detach(pid)
       rescue Sandbox::Violation => error
         raise Error, error.message
@@ -217,6 +220,30 @@ module Orchestrator
 
       def clean_env
         HERDR_ENV.to_h { |key| [ key, nil ] }
+      end
+
+      # The whole environment a named session's server (and so every pane in
+      # it) starts with: what this process was started with, less Paneyard's
+      # own Ruby. An interactive run's panes come from the operator's herdr
+      # server and never see this process; a headless run's would otherwise
+      # inherit its Bundler activation (RUBYOPT=-rbundler/setup, RUBYLIB,
+      # GEM_HOME, BUNDLE_GEMFILE pointing at Paneyard's bundle) and break
+      # any Ruby project the session works on. Bundler.original_env undoes
+      # exactly what Bundler changed, keeping the operator's own PATH,
+      # RUBYLIB and BUNDLE_* settings; config/boot.rb sets BUNDLE_GEMFILE
+      # before Bundler loads, and RAILS_ENV/RACK_ENV are Paneyard's own.
+      def session_env
+        env = defined?(Bundler) ? Bundler.original_env : ENV.to_h
+        env = env.reject { |key, _| key.start_with?("BUNDLER_ORIG_") }.except(*PANEYARD_RUBY_ENV)
+        env.delete("BUNDLE_GEMFILE") if own_gemfile?(env["BUNDLE_GEMFILE"])
+        env.except(*HERDR_ENV)
+      end
+
+      def own_gemfile?(path)
+        return false if path.blank?
+
+        File.expand_path(path) == File.expand_path("Gemfile", Rails.root) ||
+          (File.exist?(path) && File.realpath(path) == File.realpath(File.expand_path("Gemfile", Rails.root)))
       end
 
       # --- fakes ------------------------------------------------------------

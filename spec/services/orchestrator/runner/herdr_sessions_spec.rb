@@ -64,4 +64,48 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
       expect(described_class.herdr_cli("session", "list", "--json")).to eq("from-paneyard-herdr-bin\n")
     end
   end
+
+  # A headless run's panes inherit the named session server's environment.
+  # A real Paneyard process (bin/rails, so config/boot.rb and Bundler set up
+  # as in production) starts it through a stand-in herdr that only records
+  # the environment it got: Paneyard's own Ruby must not be in it, the
+  # environment Paneyard itself was started with must be.
+  describe "the environment a named session's server starts with" do
+    def spawn_env_of_session_server(operator_env)
+      Dir.mktmpdir("herdr-env") do |dir|
+        herdr = File.join(dir, "herdr")
+        File.write(herdr, "#!/bin/sh\nenv\n")
+        File.chmod(0o755, herdr)
+        log = File.join(dir, "server.log")
+        script = <<~RUBY
+          puts JSON.generate(ENV.to_h)
+          Orchestrator::Runner::HerdrSessions.start_real("pyd-env", #{log.inspect})
+          50.times { break if File.size?(#{log.inspect}); sleep 0.1 }
+        RUBY
+        env = ENV.to_h.reject { |key, _| key.start_with?("BUNDLE_", "BUNDLER_") || %w[RUBYOPT RUBYLIB GEM_HOME GEM_PATH RAILS_ENV RACK_ENV].include?(key) }
+          .merge(operator_env, "PANEYARD_HERDR_BIN" => herdr)
+        output, error, status = Open3.capture3(env, RbConfig.ruby, "bin/rails", "runner", "-e", "test", script,
+          chdir: Rails.root.to_s, unsetenv_others: true)
+        raise "bin/rails runner failed: #{error}" unless status.success?
+
+        [ JSON.parse(output.lines.last), File.read(log).lines.to_h { |line| line.chomp.split("=", 2) } ]
+      end
+    end
+
+    it "leaves out Paneyard's Bundler activation and Rails environment, and keeps the operator's own" do
+      operator = { "BUNDLE_JOBS" => "3", "RUBYLIB" => "/operator/rubylib", "PANEYARD_SPEC_OPERATOR" => "kept" }
+      paneyard, server = spawn_env_of_session_server(operator)
+
+      # Paneyard's own process really runs under Bundler (else this proves nothing).
+      expect(paneyard["RUBYOPT"]).to include("bundler/setup")
+      expect(paneyard["BUNDLE_GEMFILE"]).to eq(Rails.root.join("Gemfile").to_s)
+      expect(paneyard["RAILS_ENV"]).to eq("test")
+
+      expect(server.keys.grep(/\ABUNDLER_/)).to be_empty
+      expect(server).not_to include("RUBYOPT", "BUNDLE_GEMFILE", "BUNDLE_BIN_PATH", "GEM_HOME", "RAILS_ENV")
+      # The control: what the operator set themselves gets through.
+      expect(server).to include(operator)
+      expect(server["PATH"]).to eq(ENV["PATH"])
+    end
+  end
 end
