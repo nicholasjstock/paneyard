@@ -134,7 +134,9 @@ module Orchestrator
         total = 0
         files.map do |file|
           source = File.join(root, file)
-          real = File.realpath(source)
+          # realdirpath, not realpath: a link out of the worktree is refused as
+          # one even if its target is not there (macOS has no /etc/hostname).
+          real = File.realdirpath(source)
           raise Error, "Artifact #{file} resolves outside the worktree" unless real.start_with?("#{root}/")
 
           total += File.size(real)

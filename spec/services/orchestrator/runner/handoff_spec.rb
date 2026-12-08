@@ -62,4 +62,17 @@ RSpec.describe Orchestrator::Runner::Handoff do
     File.symlink("/etc/hostname", File.join(worktree, "link"))
     expect { prepare(artifacts: [ "link" ]) }.to raise_error(described_class::Error, /outside the worktree/)
   end
+
+  # macOS has no /etc/hostname, so the link above dangles there; this is that
+  # case on any machine. The control is a link that stays inside.
+  it "refuses a link out of the worktree as outside it even when its target does not exist" do
+    commit("a.txt", "a")
+    File.symlink("a.txt", File.join(worktree, "inside"))
+    git(worktree, "add", "inside")
+    git(worktree, "-c", "user.name=A", "-c", "user.email=a@example.test", "commit", "-qm", "inside")
+    expect(prepare(artifacts: [ "inside" ])["artifacts"].map { |artifact| artifact["path"] }).to eq([ "inside" ])
+
+    File.symlink(File.join(Dir.mktmpdir("handoff-outside"), "absent"), File.join(worktree, "outside"))
+    expect { prepare(artifacts: [ "outside" ]) }.to raise_error(described_class::Error, /outside the worktree/)
+  end
 end
