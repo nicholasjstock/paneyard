@@ -36,4 +36,27 @@ RSpec.describe Orchestrator::JobConfig do
     expect(described_class.for_successor(run)).to eq(execution_mode: "interactive", finish_policy: "local_handoff",
       job_config: { "instructions" => "Same" })
   end
+
+  it "takes a shared herdr session for a headless job only, never herdr's default or a run's own name" do
+    built = described_class.build!(mode: "headless", herdr_session: " lab ")
+    expect(built[:job_config]).to include("herdr_session" => "lab")
+    expect { described_class.build!(herdr_session: "lab") }.to raise_error(described_class::Invalid, /needs mode headless/)
+    [ "default", "pyd-20261207-1", "Lab", "has space", "x" * 41 ].each do |name|
+      expect { described_class.build!(mode: "headless", herdr_session: name) }.to raise_error(described_class::Invalid, /herdrSession must match/)
+    end
+    expect(described_class.build!(mode: "headless", herdr_session: "")[:job_config]).not_to have_key("herdr_session")
+  end
+
+  it "names herdr sessions by the runner's own rule" do
+    expect(described_class::HERDR_SESSION_NAME).to eq(Orchestrator::Runner::HerdrSessions::NAME)
+    expect(described_class::RUN_HERDR_SESSION_PREFIX).to eq(Orchestrator::Runner::HerdrSessions::RUN_PREFIX)
+    %w[lab default pyd-1 Bad].each do |name|
+      expect(described_class.shared_herdr_session_name?(name)).to eq(Orchestrator::Runner::HerdrSessions.shared_name?(name))
+    end
+  end
+
+  it "passes a shared herdr session on to a local handoff's successor" do
+    run = create_run(prefix: "lab", **described_class.build!(mode: "headless", finish_policy: "local_handoff", successors: 1, herdr_session: "lab"))
+    expect(described_class.for_successor(run)[:job_config]).to include("herdr_session" => "lab")
+  end
 end

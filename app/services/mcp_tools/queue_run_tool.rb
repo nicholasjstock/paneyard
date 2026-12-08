@@ -22,7 +22,8 @@ module McpTools
       "Operator-only (/mcp/admin), opt-in: instructions (added to the agent's prompt after Paneyard's own rules), " \
       "finishPolicy local_handoff (the job commits locally and ends itself with job_finished, no push or merge, saving " \
       "artifacts and optionally queuing up to `successors` follow-ups from its candidate commit), mode headless (its " \
-      "session runs in a named herdr session of its own, attachable later with the command get_run shows) and " \
+      "session runs in a named herdr session of its own, or the shared one herdrSession names, attachable later with " \
+      "the command get_run shows) and " \
       "timeoutMinutes. Without them a job is interactive and waits for operator review, as always."
     input_schema(
       properties: {
@@ -41,18 +42,19 @@ module McpTools
         mode: { type: "string", enum: Run::EXECUTION_MODES, description: "interactive (default): a workspace in the operator's herdr. headless: a dedicated named herdr session nobody sees until they attach (get_run's session.attach)." },
         artifacts: { type: "array", items: { type: "string" }, description: "local_handoff: worktree-relative paths or globs saved as the run's artifacts when it finishes (ignored by git or not)." },
         successors: { type: "integer", description: "local_handoff: how many follow-up jobs the session may queue in a chain through job_finished (default 0)." },
-        timeoutMinutes: { type: "integer", description: "End the session as failed if it still holds its slot this long after starting (headless default 240)." }
+        timeoutMinutes: { type: "integer", description: "End the session as failed if it still holds its slot this long after starting (headless default 240)." },
+        herdrSession: { type: "string", description: "headless only: a named herdr session shared with other headless jobs (lowercase letters, digits and hyphens; not \"default\", not starting \"pyd-\"), each job a workspace of its own in it. Started if need be and never stopped by Paneyard. Default: a session of the job's own." }
       },
       required: %w[task]
     )
 
     def self.call(task:, server_context:, workspace: nil, baseBranch: nil, driver: nil, model: nil, after: nil, runner: nil,
-                  instructions: nil, finishPolicy: nil, mode: nil, artifacts: nil, successors: nil, timeoutMinutes: nil)
+                  instructions: nil, finishPolicy: nil, mode: nil, artifacts: nil, successors: nil, timeoutMinutes: nil, herdrSession: nil)
       raise ArgumentError, "task is required" if task.blank?
 
       configuration = Orchestrator::JobConfig.build!(
         instructions:, finish_policy: finishPolicy, mode:, artifacts:, successors:, timeout_minutes: timeoutMinutes,
-        from_run: WorkspaceResolution.caller_run(server_context).present?
+        herdr_session: herdrSession, from_run: WorkspaceResolution.caller_run(server_context).present?
       )
 
       target = WorkspaceResolution.resolve!(server_context:, workspace:, explicit: true)

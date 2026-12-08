@@ -150,6 +150,12 @@ class Run < ApplicationRecord
     job_config["successors"].to_i
   end
 
+  # A headless run's shared named herdr session (queue_run's herdrSession),
+  # or nil for a pyd-<run> session of its own.
+  def shared_herdr_session
+    job_config["herdr_session"].presence
+  end
+
   # Past this long, RunSessionRunner.refresh! ends the session as failed.
   def timeout_minutes
     job_config["timeout_minutes"].presence&.to_i

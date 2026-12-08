@@ -14,6 +14,7 @@ Everything here is opt-in, per run, and only through `/mcp/admin`. Without it a 
 | `artifacts` | worktree-relative paths or globs | `local_handoff` only. Saved when the job finishes, whether git ignores them or not. |
 | `successors` | 0–10 | `local_handoff` only. How many follow-up jobs the session may queue, as a chain. |
 | `timeoutMinutes` | 1–10080 | Ends the session as failed if it still holds its slot this long after starting. Headless jobs default to 240. |
+| `herdrSession` | a name: `[a-z][a-z0-9-]{0,39}`, not `default`, not starting `pyd-` | `headless` only. Runs the job in that named herdr session, shared with other headless jobs, instead of one of its own. See [Sharing one herdr session](#sharing-one-herdr-session). |
 
 ```json
 { "name": "queue_run", "arguments": {
@@ -57,7 +58,7 @@ There is one agent process, one run id, one worktree and one conversation, wheth
 
 - **Attach.** `get_run`'s `session.attach.command` is `herdr session attach pyd-<run>`. Run it on the run's runner, in a terminal that is not itself a herdr pane: herdr refuses nested clients unless that is enabled in its config. You then see the agent's real pane and can type into it to take over.
 - **Detach.** herdr's detach, prefix+q (`ctrl+b q` by default), leaves the session running.
-- **Ends.** Close session, `job_finished`, a timeout or reconcile stop the named session with its processes, and delete it.
+- **Ends.** Close session, `job_finished`, a timeout or reconcile stop the named session with its processes, and delete it. A job in a shared session (`herdrSession`) closes only its own workspace instead.
 
 Verified live on herdr 0.9.3 with an isolated config, not your herdr:
 
@@ -89,6 +90,24 @@ Paneyard (`Orchestrator::JobFinalization`, `Runner::Handoff`) then:
 
 The run becomes `completed`, `failed` (outcome `failed`) or `stopped` (outcome `blocked`). Merging the candidate, pushing it and opening a PR remain separate operator decisions.
 
+## Sharing one herdr session
+
+By default each headless job gets a session of its own, `pyd-<run>`. A caller that runs many, such as Lab, can put them all in one session it names, with `herdrSession` (for example `"lab"`), so the operator attaches once and sees every job:
+
+- **One workspace per job.** Each job is still its own worktree, opened by herdr's `worktree.create` as its own workspace in that session. herdr groups them under the repository's primary workspace, so a session with jobs from several projects has a group per project.
+- **Started once.** The first job to launch starts the session (`herdr --session <name> server`) if it is not running; later ones find it. The check and the start run under an exclusive file lock, `<runtime root>/herdr-sessions/<name>/ensure.lock`, so two jobs launching at once start one server.
+- **Never stopped by Paneyard.** Every way a job ends closes only its own workspace: `job_finished`, Close session (`close_session`), a timeout, a crashed CLI, a failed launch, and the worktree janitor, which removes the worktree through the session while it runs (herdr's `worktree.remove` closes the workspace with it). The session stays up after its last job, for the next one or for the operator to stop with `herdr session stop <name>`. If it was stopped or lost anyway, its jobs' panes count as lost, as for a `pyd-` session, and the next job starts it again.
+- **Same attach.** `get_run`'s `session.attach.command` is `herdr session attach <name>`.
+- **Successors** of a local handoff inherit the session, as they inherit the rest of the job's configuration.
+- **Runners.** A runner must report the `shared_herdr_sessions` capability, or the launch fails saying so: an older one would stop the whole session when a job ends.
+- **Primary workspace and the lobby.** `worktree.create` also opens a workspace on the repository's own checkout in the session (the primary one the job workspaces are grouped under), and leaves it there. That is a shell in the shared session's herdr, not your own, so it does not collide with the workspace's lobby: the lobby opens in your herdr and is found again by the herdr ids Paneyard stored for it, never by the checkout's path. Switching the lobby's branch changes the checkout under that idle shell, which runs nothing. A `pyd-` session had the same primary workspace and lost it when it stopped; a shared one keeps it.
+
+Confirmed on real herdr 0.9.3 before this was built: jobs' workspaces group under the project's primary workspace, and closing one job's workspace leaves the others running. Checked again with a scratch session: herdr did not reuse a closed workspace's id (`w5` came after closing `w1`–`w4`), and closing a closed one answers `workspace_not_found`. Ids start again from `w1` if the session's server restarts, so Paneyard does not close a job's workspace a second time once `worktree.remove` has closed it, where the id might by then be another job's.
+
+## Waiting at a question
+
+Nobody is watching a headless job, so when its agent stops at a question or an approval prompt (herdr's agent status `blocked`), the reconciler (every 30 s) sends a notification to your own herdr: *Run &lt;id&gt; is waiting for you*, with the attach command. It is sent once each time the status changes to `blocked`, not on every check. This applies to every headless job, shared session or not. For a run on a remote runner it goes to the herdr on that machine.
+
 ## Inspecting, stopping, failure
 
 - **Inspect.**
@@ -96,7 +115,7 @@ The run becomes `completed`, `failed` (outcome `failed`) or `stopped` (outcome `
   - `get_run` adds `jobConfig`, `promptPath`, `handoff`, `successorRunIds`, `handoffFromRunId`, `expectedBaseSha`, and `session.attach`/`session.herdrSession`. Checkpoints, `transcripts` and `lastScreen` work as before.
   - The named session's own herdr log is in `<runtime root>/herdr-sessions/<name>/herdr-session.log`.
 - **Stop.**
-  - `close_session` stops a running job, its CLI and its named session, and frees the slot.
+  - `close_session` stops a running job, its CLI and its named session (only its workspace, in a shared one), and frees the slot.
   - `cancel_run` stops a queued one.
 - **Timeout.** Once `timeoutMinutes` have passed since the session started, the reconciler records a `failed` checkpoint and ends the session. A session that has already called `job_finished` is exempt.
 - **Process exit or crash.** The reconciler (every 30 s) ends the session with its last reported outcome, or `failed` if it never reported.

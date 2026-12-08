@@ -66,6 +66,12 @@ class RunSession < ApplicationRecord
     herdr_session.present?
   end
 
+  # A headless session in a named herdr session other runs share: ending it
+  # closes only its own herdr workspace, never the shared session.
+  def shared_herdr_session?
+    Orchestrator::JobConfig.shared_herdr_session_name?(herdr_session)
+  end
+
   def pane_gone?
     herdr_pane_id.blank?
   end

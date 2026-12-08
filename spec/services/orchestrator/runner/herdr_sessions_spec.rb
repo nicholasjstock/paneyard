@@ -27,6 +27,34 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
     expect(Orchestrator::RunSessionRunner.herdr_session_name(run)).to eq("pyd-20261207-204203-1e44")
   end
 
+  it "tells a run's own session from a shared one" do
+    expect(described_class.shared_name?("lab")).to be(true)
+    expect(described_class.shared_name?("pyd-20261207-204203-1e44")).to be(false)
+    expect(described_class.shared_name?("default")).to be(false)
+    expect(described_class.shared_name?(nil)).to be(false)
+  end
+
+  it "starts one server when two runs ensure the same session at once" do
+    started = Queue.new
+    fake = Class.new do
+      define_method(:socket_path) { |name| "/tmp/hs-lock/#{name}.sock" }
+      define_method(:start) { |name, _path, log:| started << name; sleep 0.3 }
+      define_method(:stop) { |*| nil }
+    end.new
+    described_class.fake = fake
+    up = false
+    allow(described_class).to receive(:running?) { up }
+    allow(fake).to receive(:start).and_wrap_original { |original, *args, **kwargs| original.call(*args, **kwargs); up = true }
+
+    Dir.mktmpdir("hs-lock") do |dir|
+      threads = 2.times.map { Thread.new { described_class.ensure!("lab", log_dir: dir) } }
+      threads.each(&:join)
+    end
+    expect(started.size).to eq(1)
+  ensure
+    described_class.fake = nil
+  end
+
   it "never starts a real herdr session from a fake-herdr sandbox" do
     allow(Orchestrator::Sandbox).to receive_messages(enabled?: true, real_herdr?: false)
     expect { Orchestrator::Sandbox.guard_real_herdr_session! }.to raise_error(Orchestrator::Sandbox::Violation)

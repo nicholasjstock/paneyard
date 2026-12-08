@@ -23,8 +23,9 @@ module Orchestrator
       released = release(run, finalizing:)
       # Removing the worktree closed its workspace; a kept one is still open.
       # A headless session's workspace is its own named herdr session, which
-      # goes either way (Runner::Local#close_workspace).
-      if workspace_id.present? && (released[:worktree] != "removed" || session.headless?)
+      # goes either way (Runner::Local#close_workspace); in a shared one it is
+      # only its own workspace, as for an interactive run.
+      if workspace_id.present? && (released[:worktree] != "removed" || (session.headless? && !session.shared_herdr_session?))
         runner = Runner.for(run)
         strict_workspace ? runner.close_workspace!(workspace_id) : runner.close_workspace(workspace_id)
       end

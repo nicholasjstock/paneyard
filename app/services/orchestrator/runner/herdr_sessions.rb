@@ -41,6 +41,14 @@ module Orchestrator
     # while it runs, and straight through git once it has been stopped, never
     # through the operator's herdr.
     #
+    # A session is a run's own (pyd-<run>, RUN_PREFIX), stopped when the run
+    # ends, or shared by several headless runs (a name the caller chose,
+    # queue_run's herdrSession), in which each run is a workspace of its own
+    # -- worktree.create groups them under the repository's primary
+    # workspace -- and ending a run closes only that workspace: Paneyard
+    # never stops a shared session. Confirmed live on herdr 0.9.3 that
+    # closing one run's workspace leaves the others' running.
+    #
     # Specs and fake-herdr sandboxes never start real herdr: `fake` stands a
     # FakeHerdr::Server in for each named session (Sandbox: script/fake_herdr
     # subprocesses under the sandbox root).
@@ -51,6 +59,7 @@ module Orchestrator
 
       SEPARATOR = "//".freeze
       NAME = /\A[a-z][a-z0-9-]{0,39}\z/
+      RUN_PREFIX = "pyd-".freeze
       START_POLL_ATTEMPTS = 60
       START_POLL_INTERVAL_SECONDS = 0.25
       MARKER = "paneyard-herdr-session".freeze
@@ -65,6 +74,12 @@ module Orchestrator
 
       def valid_name?(name)
         name.to_s.match?(NAME)
+      end
+
+      # Whether `name` is a session other runs may share, which Paneyard never
+      # stops, rather than one run's own.
+      def shared_name?(name)
+        valid_name?(name) && name != "default" && !name.start_with?(RUN_PREFIX)
       end
 
       def qualify(name, id)
@@ -96,24 +111,30 @@ module Orchestrator
       end
 
       # Starts the named session's server unless it already answers. `log_dir`
-      # is where its stdout goes (the run's runtime directory).
+      # is where its stdout goes (the session's runtime directory). An
+      # exclusive lock there spans the check and the start, so two runs
+      # launching into one shared session at once start one server.
       def ensure!(name, log_dir:)
         raise Error, "invalid herdr session name #{name.inspect}" unless valid_name?(name)
-        return socket_path(name) if running?(name)
 
         FileUtils.mkdir_p(log_dir)
-        log = File.join(log_dir, "herdr-session.log")
-        if fake_mode?
-          fake_backend.start(name, socket_path(name), log:)
-        else
-          start_real(name, log)
-        end
-        START_POLL_ATTEMPTS.times do
+        File.open(File.join(log_dir, "ensure.lock"), File::RDWR | File::CREAT, 0o600) do |lock|
+          lock.flock(File::LOCK_EX)
           return socket_path(name) if running?(name)
 
-          sleep START_POLL_INTERVAL_SECONDS
+          log = File.join(log_dir, "herdr-session.log")
+          if fake_mode?
+            fake_backend.start(name, socket_path(name), log:)
+          else
+            start_real(name, log)
+          end
+          START_POLL_ATTEMPTS.times do
+            return socket_path(name) if running?(name)
+
+            sleep START_POLL_INTERVAL_SECONDS
+          end
+          raise Error, "herdr session #{name} did not start; see #{log}"
         end
-        raise Error, "herdr session #{name} did not start; see #{log}"
       end
 
       # Whether its server answers. A session that was stopped, crashed, or

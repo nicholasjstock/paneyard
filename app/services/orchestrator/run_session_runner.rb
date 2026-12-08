@@ -99,19 +99,29 @@ module Orchestrator
       end
     end
 
-    # A headless run's own named herdr session: short, since herdr's socket
+    # A headless run's named herdr session: the shared one its caller named
+    # (queue_run's herdrSession), else its own, short, since herdr's socket
     # path under it has to fit a Unix socket's ~108 bytes (HerdrSessions).
     def herdr_session_name(run)
-      "pyd-#{run.run_id.delete_prefix('run-').downcase.gsub(/[^a-z0-9-]/, '-')}".first(40)
+      return run.shared_herdr_session if run.shared_herdr_session
+
+      "#{JobConfig::RUN_HERDR_SESSION_PREFIX}#{run.run_id.delete_prefix('run-').downcase.gsub(/[^a-z0-9-]/, '-')}".first(40)
     end
 
     # A remote runner running older code would not know what to do with a
     # herdr_session: say so instead of failing somewhere obscure.
+    # A shared session needs a runner that closes only the run's own
+    # workspace in it, where an older one would stop the whole session.
     def require_headless_support!(runner, run)
-      return if Array(runner.ping["capabilities"]).include?("herdr_sessions")
+      capabilities = Array(runner.ping["capabilities"])
+      unless capabilities.include?("herdr_sessions")
+        raise Runner::LaunchError, "runner #{run.runner.name} does not support headless runs (named herdr sessions); " \
+          "update Paneyard there, or queue the run in interactive mode"
+      end
+      return if run.shared_herdr_session.nil? || capabilities.include?("shared_herdr_sessions")
 
-      raise Runner::LaunchError, "runner #{run.runner.name} does not support headless runs (named herdr sessions); " \
-        "update Paneyard there, or queue the run in interactive mode"
+      raise Runner::LaunchError, "runner #{run.runner.name} does not support shared herdr sessions " \
+        "(herdrSession #{run.shared_herdr_session}); update Paneyard there, or queue the run without herdrSession"
     end
 
     # A resumed CLI that cannot find its conversation exits at once -- both
@@ -273,10 +283,12 @@ module Orchestrator
       agent = runner_for(session).agent_state(session.herdr_pane_id)
       return mark_pane_lost!(session) if agent.nil?
 
+      previous_status = session.agent_status
       attributes = { agent_status: agent["agent_status"], last_seen_at: Time.current }
       cli_session_id = agent["cli_session_id"]
       attributes[:cli_session_id] = cli_session_id if cli_session_id.present?
       session.update!(**attributes)
+      notify_blocked(session) if session.headless? && agent["agent_status"] == "blocked" && previous_status != "blocked"
 
       # The pane is alive but the process behind it is gone: the operator
       # quit the CLI, or it crashed. Either way the run is over and its slot
@@ -388,6 +400,20 @@ module Orchestrator
         body: session.run.task.to_s.truncate(140),
         sound: outcome == "done" ? "done" : "request"
       )
+    end
+
+    # Nobody watches a headless session, so one that stops at a question or
+    # approval prompt (herdr's agent status "blocked") would wait unseen:
+    # tell the operator's own herdr, once each time it becomes blocked.
+    # Best effort, like every notification.
+    def notify_blocked(session)
+      runner_for(session).notify(
+        title: "Run #{session.run.run_id} is waiting for you",
+        body: "Headless: herdr session attach #{session.herdr_session}. #{session.run.task.to_s.truncate(100)}",
+        sound: "request"
+      )
+    rescue StandardError => error
+      Rails.logger.warn("[RunSessionRunner] could not notify that #{session.run.run_id} is blocked: #{error.message}")
     end
 
     def runner_for(session)

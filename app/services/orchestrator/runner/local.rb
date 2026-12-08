@@ -34,8 +34,10 @@ module Orchestrator
       # registering a remote runner checks first (register_runner).
       def ping
         # capabilities: what this runner's code can do that an older one's
-        # could not; "herdr_sessions" is headless runs (HerdrSessions).
-        { "hostname" => Socket.gethostname, "runtime_root" => runtime_root, "capabilities" => %w[herdr_sessions local_handoff] }
+        # could not; "herdr_sessions" is headless runs (HerdrSessions),
+        # "shared_herdr_sessions" headless runs sharing one named session.
+        { "hostname" => Socket.gethostname, "runtime_root" => runtime_root,
+          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff] }
       end
 
       # --- Worktrees --------------------------------------------------------
@@ -278,8 +280,9 @@ module Orchestrator
 
       # Closes the herdr workspace and every pane in it. Best effort.
       #
-      # A headless run's workspace is the whole of its named session, so the
-      # session is stopped with it (which takes every process in it down).
+      # A headless run's workspace is the whole of its own named session, so
+      # the session is stopped with it (which takes every process in it
+      # down). In a shared session only the run's own workspace is closed.
       def close_workspace(workspace_id)
         return close_workspace!(workspace_id) if HerdrSessions.split(workspace_id).first
 
@@ -295,7 +298,7 @@ module Orchestrator
         return herdr { Herdr.workspace_close!(workspace_id) } unless session
 
         HerdrSessions.within(session) { herdr { Herdr.workspace_close!(workspace_id) } } if HerdrSessions.running?(session)
-        HerdrSessions.stop!(session)
+        HerdrSessions.stop!(session) unless HerdrSessions.shared_name?(session)
         nil
       end
 

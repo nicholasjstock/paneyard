@@ -21,6 +21,10 @@ module Orchestrator
   #   mode            interactive (default) or headless: the same CLI session,
   #                   in a dedicated named herdr session nobody sees until they
   #                   attach (`herdr session attach <name>`).
+  #   herdrSession    headless only: a named herdr session shared with other
+  #                   headless jobs (e.g. Lab's "lab"), each job a workspace
+  #                   of its own in it, instead of a pyd-<run> session per
+  #                   job. Paneyard starts it if need be and never stops it.
   #   artifacts       worktree paths or globs local_handoff saves.
   #   successors      how many follow-up jobs a local handoff may queue, in a
   #                   chain (each successor gets one fewer).
@@ -41,9 +45,17 @@ module Orchestrator
     # A headless session nobody is watching gets a ceiling unless the caller
     # names one.
     DEFAULT_HEADLESS_TIMEOUT_MINUTES = 240
+    # A named herdr session's name, as Runner::HerdrSessions::NAME takes it
+    # (spec/services/orchestrator/job_config_spec.rb keeps the two equal).
+    HERDR_SESSION_NAME = /\A[a-z][a-z0-9-]{0,39}\z/
+    # The prefix of the session Paneyard gives a single headless run
+    # (RunSessionRunner.herdr_session_name), and stops when it ends; the
+    # runner tells the two kinds apart by it (HerdrSessions.shared_name?).
+    RUN_HERDR_SESSION_PREFIX = "pyd-".freeze
 
     # Returns the run attributes: { execution_mode:, finish_policy:, job_config: }.
-    def build!(instructions: nil, finish_policy: nil, mode: nil, artifacts: nil, successors: nil, timeout_minutes: nil, from_run: false)
+    def build!(instructions: nil, finish_policy: nil, mode: nil, artifacts: nil, successors: nil, timeout_minutes: nil, herdr_session: nil,
+               from_run: false)
       mode = mode.presence || "interactive"
       finish_policy = finish_policy.presence || "operator_review"
       raise Invalid, "mode must be one of #{Run::EXECUTION_MODES.join(', ')}" unless Run::EXECUTION_MODES.include?(mode)
@@ -56,6 +68,7 @@ module Orchestrator
       successors = integer!(successors, "successors", 0..MAX_SUCCESSORS) || 0
       timeout_minutes = integer!(timeout_minutes, "timeoutMinutes", 1..MAX_TIMEOUT_MINUTES)
       timeout_minutes ||= DEFAULT_HEADLESS_TIMEOUT_MINUTES if mode == "headless"
+      herdr_session = shared_herdr_session!(herdr_session, mode)
 
       if finish_policy != "local_handoff" && (artifacts.any? || successors.positive?)
         raise Invalid, "artifacts and successors need finishPolicy local_handoff"
@@ -69,7 +82,7 @@ module Orchestrator
         execution_mode: mode, finish_policy:,
         job_config: {
           "instructions" => instructions.presence, "artifacts" => artifacts.presence,
-          "successors" => (successors if successors.positive?), "timeout_minutes" => timeout_minutes
+          "successors" => (successors if successors.positive?), "timeout_minutes" => timeout_minutes, "herdr_session" => herdr_session
         }.compact
       }
     end
@@ -80,6 +93,26 @@ module Orchestrator
       config = run.job_config.merge("successors" => run.successor_budget - 1)
       config.delete("successors") unless config["successors"].positive?
       { execution_mode: run.execution_mode, finish_policy: run.finish_policy, job_config: config }
+    end
+
+    # A shared named herdr session: a name herdr's socket path can take
+    # (Runner::HerdrSessions::NAME), never herdr's own default session and
+    # never one of the pyd-<run> names Paneyard gives (and stops with) a
+    # single run.
+    def shared_herdr_session!(name, mode)
+      name = name.to_s.strip.presence
+      return nil if name.nil?
+      raise Invalid, "herdrSession needs mode headless" unless mode == "headless"
+      unless shared_herdr_session_name?(name)
+        raise Invalid, "herdrSession must match #{HERDR_SESSION_NAME.source}, and be neither \"default\" " \
+          "nor start with \"#{RUN_HERDR_SESSION_PREFIX}\""
+      end
+
+      name
+    end
+
+    def shared_herdr_session_name?(name)
+      name.to_s.match?(HERDR_SESSION_NAME) && name != "default" && !name.start_with?(RUN_HERDR_SESSION_PREFIX)
     end
 
     # Relative paths inside the worktree, or globs of them; never absolute and

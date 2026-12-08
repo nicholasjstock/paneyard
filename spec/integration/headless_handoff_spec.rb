@@ -270,6 +270,86 @@ RSpec.describe "headless runs and local handoff", type: :request do
     expect(operator_herdr_calls).to be_empty
   end
 
+  it "runs headless jobs side by side in one shared herdr session, ending each without stopping it", :fake_herdr do
+    first = queue_headless("Shared one [fake-agent: manual]", herdrSession: "lab")
+    second = queue_headless("Shared two [fake-agent: manual]", herdrSession: "lab")
+    timed = queue_headless("Shared three [fake-agent: manual]", herdrSession: "lab", timeoutMinutes: 5)
+    sessions = [ first, second, timed ].map(&:live_session)
+
+    # One server, started once; a workspace per job in it; nothing in the
+    # operator's herdr.
+    expect(sessions.map(&:herdr_session).uniq).to eq([ "lab" ])
+    expect(fake_herdr_sessions.started).to eq([ "lab" ])
+    lab = fake_herdr_sessions.server("lab")
+    expect(lab.requests_for("worktree.create").size).to eq(3)
+    expect(sessions.map(&:herdr_workspace_id).uniq.size).to eq(3)
+    expect(sessions.map(&:herdr_pane_id)).to all(start_with("lab//"))
+    expect(operator_herdr_calls).to be_empty
+    expect(mcp_call("/mcp/admin", "get_run", runId: first.run_id, workspace: workspace.name)
+      .dig("session", "attach", "command")).to eq("herdr session attach lab")
+
+    # The first finishes itself: only its workspace goes.
+    commit_in(first.target_root, "one.md", "1\n", "One")
+    mcp_call("/mcp/run", "job_finished", token: session_token(first), summary: "Done one")
+    JobFinalizationJob.perform_now(sessions[0].id)
+    expect(sessions[0].reload).to be_ended
+    expect(sessions[0].finalization_error).to be_nil
+    expect(File.directory?(first.target_root)).to be(false)
+    expect(fake_herdr_sessions.names).to eq([ "lab" ])
+    expect(process_alive?(sessions[1].pid)).to be(true)
+    # worktree.remove closed its workspace; its id is never closed again,
+    # since in a shared session it may name another job's by then.
+    expect(lab.requests_for("workspace.close").map { |request| request["workspace_id"] })
+      .not_to include(sessions[0].herdr_workspace_id.split("//").last)
+
+    # The third times out: the same.
+    travel 6.minutes do
+      RunSessionReconcileJob.perform_now
+    end
+    expect(timed.reload.status).to eq("failed")
+    expect(process_alive?(sessions[2].pid)).to be(false)
+    expect(sessions[1].reload).to be_live
+    expect(process_alive?(sessions[1].pid)).to be(true)
+    expect(fake_herdr_sessions.names).to eq([ "lab" ])
+
+    # The operator closes the last one: the session is left running, empty
+    # of jobs, for the next.
+    expect(mcp_call("/mcp/admin", "close_session", runId: second.run_id, workspace: workspace.name)).to include("worktree" => "removed")
+    expect(Orchestrator::RunConcurrency.in_flight).to eq(0)
+    expect(process_alive?(sessions[1].pid)).to be(false)
+    expect(fake_herdr_sessions.names).to eq([ "lab" ])
+    sessions.each { |session| expect(lab.workspace_ids).not_to include(session.herdr_workspace_id.split("//").last) }
+
+    # The next job reuses it.
+    another = queue_headless("Shared four [fake-agent: manual]", herdrSession: "lab")
+    expect(another.live_session.herdr_session).to eq("lab")
+    expect(fake_herdr_sessions.started).to eq([ "lab" ])
+    expect(operator_herdr_calls).to be_empty
+  end
+
+  it "tells the operator's own herdr once when a headless job stops at a question", :fake_herdr do
+    run = queue_headless("Needs approval [fake-agent: approval]", herdrSession: "lab")
+    session = run.live_session
+    wait_for { Orchestrator::RunSessionRunner.refresh!(session.reload).agent_status == "blocked" }
+    RunSessionReconcileJob.perform_now
+    RunSessionReconcileJob.perform_now
+
+    shown = fake_herdr.requests_for("notification.show")
+    expect(shown.size).to eq(1)
+    expect(shown.sole.to_json).to include("#{run.run_id} is waiting for you", "herdr session attach lab")
+  end
+
+  it "refuses a shared herdr session on a runner that cannot keep it running", :fake_herdr do
+    allow_any_instance_of(Orchestrator::Runner::Local).to receive(:ping).and_return("capabilities" => %w[herdr_sessions local_handoff])
+    run_id = mcp_call("/mcp/admin", "queue_run", task: "Old runner", workspace: workspace.name, mode: "headless",
+      herdrSession: "lab").fetch("runId")
+    run = Run.find_by!(run_id:)
+    expect { Orchestrator::RunSessionRunner.start!(run) }
+      .to raise_error(Orchestrator::Runner::LaunchError, /does not support shared herdr sessions/)
+    expect(run.run_sessions.last).to have_attributes(status: "failed")
+    expect(fake_herdr_sessions.names).to be_empty
+  end
+
   it "keeps unattended authority with the operator and ordinary jobs as they were", :fake_herdr do
     interactive = queue_and_launch("An ordinary job")
     expect(interactive).to have_attributes(execution_mode: "interactive", finish_policy: "operator_review", job_config: {})
