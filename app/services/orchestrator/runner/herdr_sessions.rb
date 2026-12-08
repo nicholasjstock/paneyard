@@ -183,8 +183,11 @@ module Orchestrator
 
       # --- real herdr -------------------------------------------------------
 
+      # PANEYARD_HERDR_BIN, else the HERDR_BIN_PATH herdr gives its plugins
+      # (and the plugin's .env may set), as lib/paneyard_plugin/cli.rb uses,
+      # else "herdr" on PATH.
       def herdr_bin
-        ENV["PANEYARD_HERDR_BIN"].presence || "herdr"
+        ENV["PANEYARD_HERDR_BIN"].presence || ENV["HERDR_BIN_PATH"].presence || "herdr"
       end
 
       # In its own process group, so stopping Paneyard (bin/service, the

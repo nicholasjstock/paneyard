@@ -31,4 +31,37 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
     allow(Orchestrator::Sandbox).to receive_messages(enabled?: true, real_herdr?: false)
     expect { Orchestrator::Sandbox.guard_real_herdr_session! }.to raise_error(Orchestrator::Sandbox::Violation)
   end
+  describe "which herdr binary it runs" do
+    around do |example|
+      saved = ENV.to_h.slice("PANEYARD_HERDR_BIN", "HERDR_BIN_PATH", "PATH")
+      # No real herdr on PATH: plain "herdr" must fail, never reach the operator's.
+      ENV["PATH"] = "/usr/bin:/bin"
+      Dir.mktmpdir("herdr-bin") do |dir|
+        @dir = dir
+        example.run
+      end
+    ensure
+      %w[PANEYARD_HERDR_BIN HERDR_BIN_PATH PATH].each { |key| ENV[key] = saved[key] }
+    end
+
+    # A stand-in herdr that only says who it is.
+    def fake_herdr(name)
+      path = File.join(@dir, name)
+      File.write(path, "#!/bin/sh\necho #{name}\n")
+      File.chmod(0o755, path)
+      path
+    end
+
+    it "uses herdr's own HERDR_BIN_PATH when PANEYARD_HERDR_BIN is unset" do
+      ENV.delete("PANEYARD_HERDR_BIN")
+      ENV["HERDR_BIN_PATH"] = fake_herdr("from-herdr-bin-path")
+      expect(described_class.herdr_cli("session", "list", "--json")).to eq("from-herdr-bin-path\n")
+    end
+
+    it "prefers PANEYARD_HERDR_BIN to HERDR_BIN_PATH" do
+      ENV["PANEYARD_HERDR_BIN"] = fake_herdr("from-paneyard-herdr-bin")
+      ENV["HERDR_BIN_PATH"] = fake_herdr("from-herdr-bin-path")
+      expect(described_class.herdr_cli("session", "list", "--json")).to eq("from-paneyard-herdr-bin\n")
+    end
+  end
 end
