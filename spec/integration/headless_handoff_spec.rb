@@ -327,6 +327,30 @@ RSpec.describe "headless runs and local handoff", type: :request do
     expect(operator_herdr_calls).to be_empty
   end
 
+  it "never closes another job's workspace through a stale id after the shared session restarted", :fake_herdr do
+    finished = queue_headless("Shared before [fake-agent: manual]", herdrSession: "lab")
+    finished_session = finished.live_session
+    mcp_call("/mcp/admin", "close_session", runId: finished.run_id, workspace: workspace.name)
+    expect(finished_session.reload).to be_ended
+
+    # The shared server goes away (stopped by hand, crashed, a reboot); the
+    # next job starts it again, and herdr's ids start again with it.
+    fake_herdr_sessions.stop("lab", nil)
+    current = queue_headless("Shared after [fake-agent: manual]", herdrSession: "lab")
+    session = current.live_session
+    expect(session.herdr_workspace_id).to eq(finished_session.herdr_workspace_id)
+
+    # What ending a session does with its stored id (finish!, a lost pane).
+    Orchestrator::RunSessionRunner.close_herdr_workspace(finished_session)
+    expect(fake_herdr_sessions.server("lab").workspace_ids).to include(session.herdr_workspace_id.split("//").last)
+    expect(process_alive?(session.pid)).to be(true)
+    expect(Orchestrator::RunSessionRunner.refresh!(session.reload)).to be_live
+
+    # Its own id, while it is its own, still closes it.
+    Orchestrator::RunSessionRunner.close_herdr_workspace(session)
+    expect(fake_herdr_sessions.server("lab").workspace_ids).not_to include(session.herdr_workspace_id.split("//").last)
+  end
+
   it "tells the operator's own herdr once when a headless job stops at a question", :fake_herdr do
     run = queue_headless("Needs approval [fake-agent: approval]", herdrSession: "lab")
     session = run.live_session

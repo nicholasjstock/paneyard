@@ -357,7 +357,15 @@ module Orchestrator
     end
 
     def close_herdr_workspace(session)
-      runner_for(session).close_workspace(session.herdr_workspace_id) if session.herdr_workspace_id.present?
+      runner_for(session).close_workspace(session.herdr_workspace_id, **workspace_owner(session)) if session.herdr_workspace_id.present?
+    end
+
+    # What the runner needs to close a session's herdr workspace safely: in a
+    # shared named session, the run's worktree, so that an id the session
+    # kept is closed only while it is still that worktree's workspace and
+    # never another job's (Runner::Local#close_workspace!).
+    def workspace_owner(session)
+      session.shared_herdr_session? ? { path: session.run.target_root } : {}
     end
 
     # The agent pane is gone, but the rest of its herdr workspace may not be:

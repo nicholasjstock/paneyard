@@ -179,6 +179,18 @@ module Orchestrator
         raise Error, error["message"] || "herdr could not close workspace"
       end
 
+      # The workspace as herdr has it now, nil when it has none by that id.
+      # A worktree's workspace carries worktree.checkout_path (confirmed live
+      # on 0.9.3).
+      def workspace_get(workspace_id)
+        response = request("workspace.get", workspace_id:)
+        error = response["error"]
+        return response.dig("result", "workspace") if error.nil?
+        return nil if error["code"] == "workspace_not_found"
+
+        raise Error, error["message"] || "herdr could not read workspace #{workspace_id}"
+      end
+
       def workspace_create(cwd:, label:, focus: false)
         request!("workspace.create", cwd:, label: Sandbox.label(label), focus:)
       end

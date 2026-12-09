@@ -283,8 +283,8 @@ module Orchestrator
       # A headless run's workspace is the whole of its own named session, so
       # the session is stopped with it (which takes every process in it
       # down). In a shared session only the run's own workspace is closed.
-      def close_workspace(workspace_id)
-        return close_workspace!(workspace_id) if HerdrSessions.split(workspace_id).first
+      def close_workspace(workspace_id, path: nil)
+        return close_workspace!(workspace_id, path:) if HerdrSessions.split(workspace_id).first
 
         Herdr.workspace_close(workspace_id)
         nil
@@ -293,14 +293,33 @@ module Orchestrator
       end
 
       # Finalization needs failures to be retryable rather than best effort.
-      def close_workspace!(workspace_id)
+      #
+      # `path`, the run's worktree, makes the close conditional on the
+      # workspace still being that worktree's. A named session's ids start
+      # again when its server restarts (confirmed live on herdr 0.9.3: a job
+      # started after a restart was given the id a finished job had stored),
+      # so in a shared session an id kept by a job that has since ended can
+      # name another job's workspace.
+      def close_workspace!(workspace_id, path: nil)
         session, workspace_id = HerdrSessions.split(workspace_id)
         return herdr { Herdr.workspace_close!(workspace_id) } unless session
 
-        HerdrSessions.within(session) { herdr { Herdr.workspace_close!(workspace_id) } } if HerdrSessions.running?(session)
+        if HerdrSessions.running?(session)
+          HerdrSessions.within(session) do
+            herdr { Herdr.workspace_close!(workspace_id) if workspace_holds?(workspace_id, path) }
+          end
+        end
         HerdrSessions.stop!(session) unless HerdrSessions.shared_name?(session)
         nil
       end
+
+      def workspace_holds?(workspace_id, path)
+        return true if path.blank?
+
+        checkout = Herdr.workspace_get(workspace_id)&.dig("worktree", "checkout_path")
+        checkout.present? && Worktrees.same_path?(checkout, path)
+      end
+      private :workspace_holds?
 
       # A desktop notification on this machine. Best effort.
       def notify(title:, body: nil, sound: "done")
