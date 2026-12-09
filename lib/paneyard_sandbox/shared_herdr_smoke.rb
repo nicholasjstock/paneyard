@@ -138,7 +138,7 @@ module PaneyardSandbox
         "one, #{(Time.now - @blocked_at).round}s after it turned blocked: #{shown.first['body'].to_s[0, 80]}"
       end
 
-      @admin.call_tool("close_session", runId: run_id(:beta_blocked), workspace: "beta")
+      @admin.call_tool("close_session", runId: run_id(:beta_blocked), workspace: "beta") if get_run(:beta_blocked).dig("session", "live")
       wait_for(:beta_blocked, 60) { |detail| detail.dig("session", "live") == false }
       check("the shared session outlives its last job") do
         expect(running_sessions == [ @session ] && server_pids(@session) == [ @server_pid ], "running: #{running_sessions}")
@@ -208,6 +208,7 @@ module PaneyardSandbox
 
     def only_its_workspace_closed(key)
       job = @jobs.fetch(key)
+      expect(running_sessions.include?(@session), "the shared session #{@session} was stopped with it")
       ids = workspaces.map { |workspace| "#{@session}//#{workspace['workspace_id']}" }
       expect(!ids.include?(workspace_id(job)), "its workspace #{workspace_id(job)} is still open")
       expect(!alive?(job[:pid]), "its agent (pid #{job[:pid]}) is still running")
