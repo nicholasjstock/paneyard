@@ -231,12 +231,21 @@ module Orchestrator
       # any Ruby project the session works on. Bundler.original_env undoes
       # exactly what Bundler changed, keeping the operator's own PATH,
       # RUBYLIB and BUNDLE_* settings; config/boot.rb sets BUNDLE_GEMFILE
-      # before Bundler loads, and RAILS_ENV/RACK_ENV are Paneyard's own.
+      # before Bundler loads, RAILS_ENV/RACK_ENV are Paneyard's own, and the
+      # plugin daemon puts its bundled Ruby (.paneyard/runtime/bin, inside
+      # the app) first on PATH.
       def session_env
         env = defined?(Bundler) ? Bundler.original_env : ENV.to_h
         env = env.reject { |key, _| key.start_with?("BUNDLER_ORIG_") }.except(*PANEYARD_RUBY_ENV)
         env.delete("BUNDLE_GEMFILE") if own_gemfile?(env["BUNDLE_GEMFILE"])
+        env["PATH"] = without_own_entries(env["PATH"]) if env["PATH"]
         env.except(*HERDR_ENV)
+      end
+
+      def without_own_entries(path)
+        roots = [ Rails.root.to_s, (File.realpath(Rails.root) rescue nil) ].compact.uniq.map { |root| File.join(root, "") }
+        path.split(File::PATH_SEPARATOR).reject { |entry| roots.any? { |root| File.join(File.expand_path(entry), "").start_with?(root) } }
+          .join(File::PATH_SEPARATOR)
       end
 
       def own_gemfile?(path)

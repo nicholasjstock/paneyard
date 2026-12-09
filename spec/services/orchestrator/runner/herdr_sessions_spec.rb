@@ -71,7 +71,7 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
   # the environment it got: Paneyard's own Ruby must not be in it, the
   # environment Paneyard itself was started with must be.
   describe "the environment a named session's server starts with" do
-    def spawn_env_of_session_server(operator_env)
+    def spawn_env_of_session_server(operator_env, paneyard_env)
       Dir.mktmpdir("herdr-env") do |dir|
         herdr = File.join(dir, "herdr")
         File.write(herdr, "#!/bin/sh\nenv\n")
@@ -83,7 +83,7 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
           50.times { break if File.size?(#{log.inspect}); sleep 0.1 }
         RUBY
         env = ENV.to_h.reject { |key, _| key.start_with?("BUNDLE_", "BUNDLER_") || %w[RUBYOPT RUBYLIB GEM_HOME GEM_PATH RAILS_ENV RACK_ENV].include?(key) }
-          .merge(operator_env, "PANEYARD_HERDR_BIN" => herdr)
+          .merge(operator_env, paneyard_env, "PANEYARD_HERDR_BIN" => herdr)
         output, error, status = Open3.capture3(env, RbConfig.ruby, "bin/rails", "runner", "-e", "test", script,
           chdir: Rails.root.to_s, unsetenv_others: true)
         raise "bin/rails runner failed: #{error}" unless status.success?
@@ -92,14 +92,19 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
       end
     end
 
-    it "leaves out Paneyard's Bundler activation and Rails environment, and keeps the operator's own" do
+    it "leaves out Paneyard's Bundler activation, Rails environment and Ruby on PATH, and keeps the operator's own" do
       operator = { "BUNDLE_JOBS" => "3", "RUBYLIB" => "/operator/rubylib", "PANEYARD_SPEC_OPERATOR" => "kept" }
-      paneyard, server = spawn_env_of_session_server(operator)
+      # As the plugin daemon starts it: its bundled Ruby first on PATH, and
+      # a RAILS_ENV of its own (production there; test here, to boot safely).
+      runtime_bin = Rails.root.join(".paneyard/runtime/bin").to_s
+      paneyard, server = spawn_env_of_session_server(operator,
+        "PATH" => [ runtime_bin, ENV["PATH"] ].join(File::PATH_SEPARATOR))
 
       # Paneyard's own process really runs under Bundler (else this proves nothing).
       expect(paneyard["RUBYOPT"]).to include("bundler/setup")
       expect(paneyard["BUNDLE_GEMFILE"]).to eq(Rails.root.join("Gemfile").to_s)
       expect(paneyard["RAILS_ENV"]).to eq("test")
+      expect(paneyard["PATH"].split(File::PATH_SEPARATOR)).to include(runtime_bin)
 
       expect(server.keys.grep(/\ABUNDLER_/)).to be_empty
       expect(server).not_to include("RUBYOPT", "BUNDLE_GEMFILE", "BUNDLE_BIN_PATH", "GEM_HOME", "RAILS_ENV")
