@@ -110,7 +110,7 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
           Orchestrator::Runner::HerdrSessions.start_real("pyd-env", #{log.inspect})
           50.times { break if File.size?(#{log.inspect}); sleep 0.1 }
         RUBY
-        env = ENV.to_h.reject { |key, _| key.start_with?("BUNDLE_", "BUNDLER_") || %w[RUBYOPT RUBYLIB GEM_HOME GEM_PATH RAILS_ENV RACK_ENV].include?(key) }
+        env = ENV.to_h.reject { |key, _| key.start_with?("BUNDLE_", "BUNDLER_", "PANEYARD_", "HERDR_") || %w[RUBYOPT RUBYLIB GEM_HOME GEM_PATH RAILS_ENV RACK_ENV].include?(key) }
           .merge(operator_env, paneyard_env, "PANEYARD_HERDR_BIN" => herdr)
         output, error, status = Open3.capture3(env, RbConfig.ruby, "bin/rails", "runner", "-e", "test", script,
           chdir: Rails.root.to_s, unsetenv_others: true)
@@ -121,7 +121,7 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
     end
 
     it "leaves out Paneyard's Bundler activation, Rails environment and Ruby on PATH, and keeps the operator's own" do
-      operator = { "BUNDLE_JOBS" => "3", "RUBYLIB" => "/operator/rubylib", "PANEYARD_SPEC_OPERATOR" => "kept" }
+      operator = { "BUNDLE_JOBS" => "3", "RUBYLIB" => "/operator/rubylib", "OPERATOR_SPEC_SETTING" => "kept" }
       # The operator's own PATH: everything outside Paneyard's folder. Where
       # this checkout's bundle lives must not matter (CI installs it in
       # vendor/bundle, with its bin directory on PATH).
@@ -148,6 +148,33 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
       # The control: what the operator set themselves gets through.
       expect(server).to include(operator)
       expect(server["PATH"]).to eq(operator_path.join(File::PATH_SEPARATOR))
+    end
+
+    # As seen in real jobs: the plugin daemon's own settings and secret, and
+    # the herdr plugin-command variables of the `restart` action that
+    # started it, whose context names the operator's own pane.
+    it "leaves out the daemon's own settings, secrets and herdr plugin-action variables" do
+      daemon = {
+        "HERDR_PLUGIN_ACTION_ID" => "restart",
+        "HERDR_PLUGIN_CONTEXT_JSON" => '{"pane_id":"w1:p1"}',
+        "HERDR_PLUGIN_STATE_DIR" => "/operator/state/paneyard",
+        "HERDR_SOCKET_PATH" => "/operator/herdr.sock",
+        "HERDR_SESSION" => "operator",
+        "SECRET_KEY_BASE" => "spec-not-a-secret",
+        "PORT" => "7263", "BINDING" => "127.0.0.1", "PIDFILE" => "/operator/state/puma.pid",
+        "PANEYARD_RUNTIME_DIR" => "/operator/state/runtime",
+        "PANEYARD_RAILS_URL" => "http://127.0.0.1:7263",
+        "BUNDLER_VERSION" => "2.6.9"
+      }
+      operator = { "OPERATOR_SPEC_SETTING" => "kept", "HERDR_SPEC_OPERATOR" => "kept" }
+      paneyard, server = spawn_env_of_session_server(operator, daemon)
+
+      # Paneyard's own process really has them (else this proves nothing).
+      expect(paneyard).to include(daemon.except("BUNDLER_VERSION"))
+
+      expect(server.keys & daemon.keys).to be_empty
+      expect(server.keys.grep(/\A(PANEYARD_|HERDR_PLUGIN_)/)).to be_empty
+      expect(server).to include(operator)
     end
   end
 end

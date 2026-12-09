@@ -64,9 +64,23 @@ module Orchestrator
       START_POLL_INTERVAL_SECONDS = 0.25
       MARKER = "paneyard-herdr-session".freeze
       # Variables a herdr pane sets that make herdr think it is nested.
-      HERDR_ENV = %w[HERDR_BIN_PATH HERDR_ENV HERDR_PANE_ID HERDR_SOCKET_PATH HERDR_TAB_ID HERDR_WORKSPACE_ID].freeze
-      # The environment Paneyard runs its own Rails in, never a session's.
-      PANEYARD_RUBY_ENV = %w[RAILS_ENV RACK_ENV].freeze
+      HERDR_ENV = %w[HERDR_BIN_PATH HERDR_ENV HERDR_PANE_ID HERDR_SESSION HERDR_SOCKET_PATH HERDR_TAB_ID HERDR_WORKSPACE_ID].freeze
+      # What Paneyard's own process was started with for itself, never a
+      # session's: its Rails environment and server settings (bin/production,
+      # the plugin daemon's daemon_env), its secrets, and the plugin .env's
+      # PANEYARD_* settings. PANEYARD_RUNTIME_DIR, say, would have a job's
+      # bin/sandbox write into the operator's plugin state directory.
+      PANEYARD_OWN_ENV = %w[RAILS_ENV RACK_ENV PORT BINDING PIDFILE SECRET_KEY_BASE RAILS_MASTER_KEY].freeze
+      PANEYARD_OWN_ENV_PREFIXES = [
+        "PANEYARD_",
+        # herdr's plugin-command environment, left over from the action
+        # (`herdr plugin action invoke restart`) that started the daemon; its
+        # HERDR_PLUGIN_CONTEXT_JSON names the operator's own pane.
+        "HERDR_PLUGIN_",
+        # Bundler's own bookkeeping (BUNDLER_VERSION from `bundle exec`,
+        # BUNDLER_ORIG_*), which the daemon never passes on from its caller.
+        "BUNDLER_"
+      ].freeze
 
       class << self
         # An object answering start(name, socket_path) and stop(name,
@@ -245,8 +259,11 @@ module Orchestrator
 
       # The whole environment a named session's server (and so every pane in
       # it) starts with: what this process was started with, less Paneyard's
-      # own Ruby. An interactive run's panes come from the operator's herdr
-      # server and never see this process; a headless run's would otherwise
+      # own Ruby and the rest of its own environment (PANEYARD_OWN_ENV and
+      # its prefixes), leaving the operator's environment for herdr to add
+      # the session's and pane's own HERDR_* to. An interactive run's panes
+      # come from the operator's herdr server and never see this process;
+      # a headless run's would otherwise
       # inherit its Bundler activation (RUBYOPT=-rbundler/setup, RUBYLIB,
       # GEM_HOME, BUNDLE_GEMFILE pointing at Paneyard's bundle) and break
       # any Ruby project the session works on. Bundler.original_env undoes
@@ -257,7 +274,7 @@ module Orchestrator
       # the app) first on PATH.
       def session_env
         env = defined?(Bundler) ? Bundler.original_env : ENV.to_h
-        env = env.reject { |key, _| key.start_with?("BUNDLER_ORIG_") }.except(*PANEYARD_RUBY_ENV)
+        env = env.reject { |key, _| key.start_with?(*PANEYARD_OWN_ENV_PREFIXES) }.except(*PANEYARD_OWN_ENV)
         env.delete("BUNDLE_GEMFILE") if own_gemfile?(env["BUNDLE_GEMFILE"])
         env["PATH"] = without_own_entries(env["PATH"]) if env["PATH"]
         env.except(*HERDR_ENV)
