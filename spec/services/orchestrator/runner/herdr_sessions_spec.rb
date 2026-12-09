@@ -122,11 +122,20 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
 
     it "leaves out Paneyard's Bundler activation, Rails environment and Ruby on PATH, and keeps the operator's own" do
       operator = { "BUNDLE_JOBS" => "3", "RUBYLIB" => "/operator/rubylib", "PANEYARD_SPEC_OPERATOR" => "kept" }
-      # As the plugin daemon starts it: its bundled Ruby first on PATH, and
-      # a RAILS_ENV of its own (production there; test here, to boot safely).
+      # The operator's own PATH: everything outside Paneyard's folder. Where
+      # this checkout's bundle lives must not matter (CI installs it in
+      # vendor/bundle, with its bin directory on PATH).
+      app_roots = [ Rails.root.to_s, File.realpath(Rails.root) ].uniq.map { |root| File.join(root, "") }
+      operator_path = ENV["PATH"].split(File::PATH_SEPARATOR)
+        .reject { |entry| app_roots.any? { |root| File.join(File.expand_path(entry), "").start_with?(root) } }
+        .push("/operator/bin")
+      # As the plugin daemon starts it: its bundled Ruby first on PATH, a
+      # bundle inside the app on it as well, and a RAILS_ENV of its own
+      # (production there; test here, to boot safely).
       runtime_bin = Rails.root.join(".paneyard/runtime/bin").to_s
+      vendor_bin = Rails.root.join("vendor/bundle/ruby/#{RbConfig::CONFIG['ruby_version']}/bin").to_s
       paneyard, server = spawn_env_of_session_server(operator,
-        "PATH" => [ runtime_bin, ENV["PATH"] ].join(File::PATH_SEPARATOR))
+        "PATH" => [ runtime_bin, *operator_path, vendor_bin ].join(File::PATH_SEPARATOR))
 
       # Paneyard's own process really runs under Bundler (else this proves nothing).
       expect(paneyard["RUBYOPT"]).to include("bundler/setup")
@@ -138,7 +147,7 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
       expect(server).not_to include("RUBYOPT", "BUNDLE_GEMFILE", "BUNDLE_BIN_PATH", "GEM_HOME", "RAILS_ENV")
       # The control: what the operator set themselves gets through.
       expect(server).to include(operator)
-      expect(server["PATH"]).to eq(ENV["PATH"])
+      expect(server["PATH"]).to eq(operator_path.join(File::PATH_SEPARATOR))
     end
   end
 end
