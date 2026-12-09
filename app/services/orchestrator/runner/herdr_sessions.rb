@@ -79,7 +79,10 @@ module Orchestrator
         "HERDR_PLUGIN_",
         # Bundler's own bookkeeping (BUNDLER_VERSION from `bundle exec`,
         # BUNDLER_ORIG_*), which the daemon never passes on from its caller.
-        "BUNDLER_"
+        "BUNDLER_",
+        # The listeners a Puma restart hands its new process (PUMA_INHERIT_n):
+        # a job's own Puma would take them, and log them, as its own.
+        "PUMA_"
       ].freeze
 
       class << self

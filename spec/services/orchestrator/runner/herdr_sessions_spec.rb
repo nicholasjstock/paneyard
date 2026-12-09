@@ -164,7 +164,8 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
         "PORT" => "7263", "BINDING" => "127.0.0.1", "PIDFILE" => "/operator/state/puma.pid",
         "PANEYARD_RUNTIME_DIR" => "/operator/state/runtime",
         "PANEYARD_RAILS_URL" => "http://127.0.0.1:7263",
-        "BUNDLER_VERSION" => "2.6.9"
+        "BUNDLER_VERSION" => "2.6.9",
+        "PUMA_INHERIT_0" => "9:tcp://100.64.0.1:3100"
       }
       operator = { "OPERATOR_SPEC_SETTING" => "kept", "HERDR_SPEC_OPERATOR" => "kept" }
       paneyard, server = spawn_env_of_session_server(operator, daemon)
@@ -173,7 +174,7 @@ RSpec.describe Orchestrator::Runner::HerdrSessions do
       expect(paneyard).to include(daemon.except("BUNDLER_VERSION"))
 
       expect(server.keys & daemon.keys).to be_empty
-      expect(server.keys.grep(/\A(PANEYARD_|HERDR_PLUGIN_)/)).to be_empty
+      expect(server.keys.grep(/\A(PANEYARD_|HERDR_PLUGIN_|PUMA_)/)).to be_empty
       expect(server).to include(operator)
     end
   end
