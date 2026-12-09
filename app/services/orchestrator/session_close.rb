@@ -27,7 +27,8 @@ module Orchestrator
       # only its own workspace, as for an interactive run.
       if workspace_id.present? && (released[:worktree] != "removed" || (session.headless? && !session.shared_herdr_session?))
         runner = Runner.for(run)
-        strict_workspace ? runner.close_workspace!(workspace_id) : runner.close_workspace(workspace_id)
+        owner = RunSessionRunner.workspace_owner(session)
+        strict_workspace ? runner.close_workspace!(workspace_id, **owner) : runner.close_workspace(workspace_id, **owner)
       end
       { outcome:, **released }
     end

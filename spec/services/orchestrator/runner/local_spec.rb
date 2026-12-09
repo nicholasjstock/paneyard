@@ -78,6 +78,38 @@ RSpec.describe Orchestrator::Runner::Local do
     expect(runner.close_workspace("w1")).to be_nil
   end
 
+  describe "closing a workspace in a shared named herdr session" do
+    let(:sessions) { Orchestrator::Runner::HerdrSessions }
+
+    before do
+      allow(sessions).to receive(:running?).with("lab").and_return(true)
+      allow(sessions).to receive(:within).with("lab").and_yield
+      allow(sessions).to receive(:stop!)
+      allow(herdr).to receive(:workspace_close!)
+    end
+
+    it "closes it only while it is still the given worktree's, since ids start again when the server restarts" do
+      worktree = Dir.mktmpdir("worktree")
+      allow(herdr).to receive(:workspace_get).with("w2").and_return("worktree" => { "checkout_path" => "/elsewhere/other-job" })
+      runner.close_workspace!("lab//w2", path: worktree)
+      expect(herdr).not_to have_received(:workspace_close!)
+
+      allow(herdr).to receive(:workspace_get).with("w2").and_return(nil)
+      runner.close_workspace("lab//w2", path: worktree)
+      expect(herdr).not_to have_received(:workspace_close!)
+
+      allow(herdr).to receive(:workspace_get).with("w2").and_return("worktree" => { "checkout_path" => File.realpath(worktree) })
+      runner.close_workspace!("lab//w2", path: worktree)
+      expect(herdr).to have_received(:workspace_close!).with("w2").once
+      expect(sessions).not_to have_received(:stop!)
+    end
+
+    it "closes whatever the id names when no worktree is given" do
+      runner.close_workspace!("lab//w2")
+      expect(herdr).to have_received(:workspace_close!).with("w2")
+    end
+  end
+
   it "reports whether a process is alive, and treats one it may not signal as alive" do
     expect(runner.process_alive?(Process.pid)).to be(true)
     allow(Process).to receive(:kill).with(0, 999_999).and_raise(Errno::ESRCH)

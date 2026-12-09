@@ -35,7 +35,9 @@ class JobFinalizationJob < ApplicationJob
       else
         Orchestrator::RunCompletion.call(run:, outcome: session.outcome.presence || "done", summary: session.result) if run.active?
         runner = Orchestrator::Runner.for(run)
-        runner.close_workspace!(session.herdr_workspace_id) if session.herdr_workspace_id.present?
+        if session.herdr_workspace_id.present?
+          runner.close_workspace!(session.herdr_workspace_id, **Orchestrator::RunSessionRunner.workspace_owner(session))
+        end
         worktree = "removed"
         if runner.worktree_registered?(repository_path: Orchestrator::WorktreeJanitor.repository_for(run), path: run.target_root)
           Orchestrator::JobFinalization.validate!(run, session)
