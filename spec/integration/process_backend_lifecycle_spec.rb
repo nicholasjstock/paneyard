@@ -1,0 +1,243 @@
+require "rails_helper"
+
+# A run on the process backend (docs/process-backend.md), end to end in
+# process with no herdr at all: queue_run with backend process over
+# /mcp/admin, dispatch, a plain-git worktree, RunSessionRunner.start!
+# spawning script/process_session around the fake agent speaking stream-json
+# (claude -p / codex exec --json), status, session id and usage read back from
+# the stream, a message in, a restart of Paneyard's own runner object,
+# reopen with --resume, take-over (`paneyard attach`), the permission prompt,
+# a crash, and Close session with the janitor.
+#
+# HERDR_SOCKET_PATH points at a socket that does not exist (spec_helper), so
+# any herdr call would fail: none is made. bin/sandbox verify drives a
+# process-backend run out of process, with the agent reporting over real HTTP.
+RSpec.describe "a process-backend run's lifecycle", type: :request do
+  include_context "launched runs"
+
+  around do |example|
+    conversations = Dir.mktmpdir("fake-agent-conversations")
+    saved = ENV.to_h.slice("FAKE_AGENT_CONVERSATIONS_DIR", "FAKE_AGENT_WORK_SECONDS", "FAKE_AGENT_MODE")
+    ENV.update("FAKE_AGENT_CONVERSATIONS_DIR" => conversations, "FAKE_AGENT_WORK_SECONDS" => "0.1", "FAKE_AGENT_MODE" => "manual")
+    Orchestrator::Runner::Process.agent_command = [ RbConfig.ruby, Rails.root.join("script", "fake_agent").to_s ]
+    example.run
+  ensure
+    Run.find_each { |run| run.run_sessions.each { |session| Orchestrator::RunSessionRunner.kill_process(session) if session.pid } }
+    Orchestrator::Runner::Process.agent_command = nil
+    %w[FAKE_AGENT_CONVERSATIONS_DIR FAKE_AGENT_WORK_SECONDS FAKE_AGENT_MODE].each { |key| saved.key?(key) ? ENV[key] = saved[key] : ENV.delete(key) }
+    FileUtils.rm_rf(conversations)
+  end
+
+  def queue_process(task, **options)
+    run_id = nil
+    perform_enqueued_jobs(only: [ RunDispatchJob, StartRunSessionJob ]) do
+      run_id = mcp_call("/mcp/admin", "queue_run", task:, workspace: workspace.name, backend: "process", **options).fetch("runId")
+    end
+    Run.find_by!(run_id:)
+  end
+
+  def alive?(pid)
+    Process.kill(0, pid)
+    true
+  rescue Errno::ESRCH
+    false
+  end
+
+  def refreshed(session)
+    Orchestrator::RunSessionRunner.refresh!(session.reload)
+  end
+
+  def runner
+    Orchestrator::Runner.local
+  end
+
+  def transcript(session)
+    Orchestrator::RunSessionRunner.snapshot(session.reload, lines: 200).to_s
+  end
+
+  it "starts a headless claude without herdr, reads its status and cost, takes a message, and closes" do
+    run = queue_process("Exercise the process backend")
+    session = run.live_session
+
+    expect(run).to have_attributes(status: "running", backend: "process", job_config: include("backend" => "process", "timeout_minutes" => 240))
+    expect(session).to have_attributes(status: "running", herdr_pane_id: start_with("process//"), cli_session_id: start_with("fake-"))
+    expect(Process.getpgid(session.pid)).to eq(session.pid)
+    expect(alive?(session.pid)).to be(true)
+    # A plain git worktree beside the repository, on the run's branch.
+    expect(run.target_root).to include("/.paneyard-worktrees/")
+    expect(`git -C #{run.target_root} rev-parse --abbrev-ref HEAD`.strip).to eq(run.branch_name)
+    expect(transcript(session)).to include("> ", "# Task", "fake agent read:")
+
+    expect(wait_for { refreshed(session).agent_status == "idle" }).to be(true)
+    expect(session.usage).to include("cost_usd" => 0.0125, "turns" => 1, "input_tokens" => 1000, "output_tokens" => 200)
+
+    sent = mcp_call("/mcp/admin", "send_session_message", runId: run.run_id, workspace: workspace.name, message: "The bug is in parser.rb:42")
+    expect(sent).to include("submitted" => true)
+    expect(wait_for { transcript(session).include?("fake agent read: The bug is in parser.rb:42") }).to be(true)
+    expect(wait_for { refreshed(session).usage["turns"] == 2 }).to be(true)
+    expect(session.usage["cost_usd"]).to eq(0.025)
+
+    detail = mcp_call("/mcp/admin", "get_run", runId: run.run_id, workspace: workspace.name)
+    expect(detail).to include("backend" => "process", "transcriptTail" => include("parser.rb:42"))
+    expect(detail.dig("session", "usage")).to include("costUsd" => 0.025)
+    expect(detail.dig("session", "attach", "command")).to eq("paneyard attach #{run.run_id}")
+
+    expect(Orchestrator::SessionClose.call(run)).to include(worktree: "removed")
+    expect(session.reload).to be_ended
+    expect(session.last_screen).to include("parser.rb:42")
+    expect(wait_for { !alive?(session.pid) }).to be(true)
+    expect(File.directory?(run.target_root)).to be(false)
+    expect(Orchestrator::RunConcurrency.in_flight).to eq(0)
+  end
+
+  it "survives a restart: a new runner finds the session again from its files and pid" do
+    run = queue_process("Keep going across a restart")
+    session = run.live_session
+    wait_for { refreshed(session).agent_status == "idle" }
+
+    # What a restarted Paneyard has: the database row, and a fresh runner.
+    # The session process is in a group of its own, not this process's.
+    expect(Process.getpgid(session.pid)).not_to eq(Process.getpgid(0))
+    Orchestrator::Runner.instance_variable_set(:@local, nil)
+    RunSessionReconcileJob.perform_now
+
+    expect(session.reload).to be_live
+    expect(session).to have_attributes(agent_status: "idle", usage: include("turns" => 1))
+    Orchestrator::RunSessionRunner.prompt!(session, "still there?")
+    expect(wait_for { transcript(session).include?("fake agent read: still there?") }).to be(true)
+  end
+
+  it "reopens a closed run by resuming its conversation with --resume" do
+    run = queue_process("Reopen me")
+    first = run.live_session
+    conversation = first.cli_session_id
+    File.write(File.join(run.target_root, "notes.md"), "uncommitted\n")
+    expect(Orchestrator::SessionClose.call(run)).to include(worktree: "kept")
+
+    perform_enqueued_jobs(only: [ RunDispatchJob, StartRunSessionJob ]) do
+      mcp_call("/mcp/admin", "reopen_session", runId: run.run_id, workspace: workspace.name)
+    end
+
+    session = run.reload.live_session
+    expect(session).not_to eq(first)
+    expect(session.cli_session_id).to eq(conversation)
+    launch = JSON.parse(File.read(File.join(runner.runtime_root, "process-sessions", session.herdr_pane_id.delete_prefix("process//"), "launch.json")))
+    expect(launch["argv"]).to include("--resume", conversation)
+    expect(transcript(session)).to include("resuming this conversation")
+    expect(File.read(File.join(run.target_root, "notes.md"))).to eq("uncommitted\n")
+  end
+
+  it "starts fresh when the conversation cannot be resumed" do
+    run = queue_process("Lost conversation")
+    first = run.live_session
+    File.write(File.join(run.target_root, "notes.md"), "keep the worktree\n")
+    Orchestrator::SessionClose.call(run)
+    first.update!(cli_session_id: "fake-gone")
+
+    perform_enqueued_jobs(only: [ RunDispatchJob, StartRunSessionJob ]) do
+      mcp_call("/mcp/admin", "reopen_session", runId: run.run_id, workspace: workspace.name)
+    end
+
+    session = run.reload.live_session
+    expect(session).to have_attributes(status: "running")
+    expect(session.cli_session_id).not_to eq("fake-gone")
+    # The failed attempt's stream is kept beside the fresh one.
+    expect(transcript(session)).to include("No conversation found with session ID: fake-gone", "Lost conversation")
+  end
+
+  it "is taken over by the operator (paneyard attach), which stops it and keeps the session open" do
+    run = queue_process("Take me over")
+    session = run.live_session
+    pid = session.pid
+
+    taken = mcp_call("/mcp/admin", "take_over_session", runId: run.run_id, workspace: workspace.name)
+
+    expect(taken).to include("cwd" => run.target_root, "command" => "claude", "cliSessionId" => session.cli_session_id)
+    expect(taken["args"]).to include("--resume", session.cli_session_id, "--mcp-config", "--permission-mode")
+    expect(taken["args"]).not_to include("-p")
+    expect(alive?(pid)).to be(false)
+    expect(session.reload).to be_live
+    expect(session).to be_taken_over
+    # The stopped process is the operator's doing, not a lost session.
+    RunSessionReconcileJob.perform_now
+    expect(session.reload).to be_live
+    expect(mcp_call("/mcp/admin", "get_run", runId: run.run_id, workspace: workspace.name).dig("session", "takenOverAt")).to be_present
+  end
+
+  it "refuses to take over a herdr-backend session" do
+    run = create_run(workspace:, status: "running")
+    session = run.run_sessions.create!(driver: "claude", status: "running", herdr_pane_id: "w1:p1", capability_token_digest: SecureRandom.hex(16))
+
+    expect { Orchestrator::RunSessionRunner.take_over!(session) }.to raise_error(Orchestrator::Runner::Error, /only a process-backend session/)
+    expect(session.reload).not_to be_taken_over
+  end
+
+  it "reports blocked with the question when the agent needs a permission, and denies it for now" do
+    run = queue_process("Needs a permission")
+    session = run.live_session
+
+    # What claude calls through --permission-prompt-tool, as its session.
+    answer = McpTools::PermissionPromptTool.call(tool_name: "Bash", input: { "command" => "rm -rf build" },
+      server_context: { run_session_id: session.id })
+
+    expect(answer.error?).to be(false)
+    expect(JSON.parse(answer.content.first[:text])).to include("behavior" => "deny", "message" => include("operator"))
+    expect(session.reload).to have_attributes(status: "blocked", outcome: "blocked")
+    expect(run.reload.checkpoints.last).to have_attributes(outcome: "blocked", summary: include("Permission needed", "`Bash`", "rm -rf build"))
+    expect(run.status).to eq("awaiting_review")
+  end
+
+  it "ends a session whose CLI crashed, keeping its transcript" do
+    run = queue_process("Crash now [fake-agent: crash]")
+    session = run.live_session
+
+    expect(wait_for { !alive?(session.pid) }).to be(true)
+    RunSessionReconcileJob.perform_now
+
+    expect(session.reload).to be_ended
+    expect(session).to have_attributes(outcome: "failed", result: include("exited without reporting"))
+    expect(session.last_screen).to include("crashing without reporting", "session process exited 3")
+  end
+
+  it "runs codex as one exec process per input, resuming its thread, with tokens and no cost" do
+    run = queue_process("Exercise codex", driver: "codex")
+    session = run.live_session
+    expect(session.cli_session_id).to start_with("fake-")
+    wait_for { refreshed(session).agent_status == "idle" }
+
+    Orchestrator::RunSessionRunner.prompt!(session, "and again")
+    expect(wait_for { transcript(session).include?("fake agent read: and again") }).to be(true)
+    expect(wait_for { refreshed(session).usage["turns"] == 2 }).to be(true)
+    expect(session.usage).to include("input_tokens" => 2000, "cache_read_input_tokens" => 200, "output_tokens" => 400)
+    expect(session.usage).not_to have_key("cost_usd")
+    expect(transcript(session)).to include("resumed conversation #{session.cli_session_id}")
+  end
+
+  describe "choosing the backend" do
+    def queued(**options)
+      run_id = mcp_call("/mcp/admin", "queue_run", task: "Which backend?", workspace: workspace.name, **options).fetch("runId")
+      Run.find_by!(run_id:)
+    end
+
+    it "defaults to herdr, then the instance's default, then the workspace's, and a run's own choice wins" do
+      expect(queued.backend).to eq("herdr")
+      expect(queued.job_config).not_to have_key("backend")
+
+      Setting["default_backend"] = "process"
+      expect(queued.backend).to eq("process")
+
+      workspace.update!(default_backend: "herdr")
+      expect(queued.backend).to eq("herdr")
+      expect(queued(backend: "process").backend).to eq("process")
+    end
+
+    it "keeps headless herdr jobs on herdr whatever the default, and refuses process with them" do
+      Setting["default_backend"] = "process"
+      expect(queued(mode: "headless").backend).to eq("herdr")
+
+      post_result = McpTools::QueueRunTool.call(task: "x", workspace: workspace.name, backend: "process", mode: "headless", server_context: {})
+      expect(post_result.error?).to be(true)
+      expect(post_result.content.first[:text]).to include("job_config_invalid")
+    end
+  end
+end

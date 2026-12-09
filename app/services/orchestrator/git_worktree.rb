@@ -28,6 +28,7 @@ module Orchestrator
       # it always was.
       options[:expected_base_sha] = run.expected_base_sha if run.expected_base_sha.present?
       options[:herdr_session] = session.herdr_session if session.herdr_session.present?
+      options[:backend] = run.backend if run.process_backend?
       result = Runner.for(run).provision_worktree(**options)
 
       session.update!(

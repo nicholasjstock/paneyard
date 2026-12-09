@@ -83,7 +83,7 @@ module Orchestrator
           stdout_reader = Thread.new { stdout.read rescue nil }
 
           unless wait_thread.join(COMMAND_TIMEOUT_SECONDS)
-            Process.kill("KILL", -wait_thread.pid) rescue Errno::ESRCH
+            ::Process.kill("KILL", -wait_thread.pid) rescue Errno::ESRCH
             return nil
           end
 

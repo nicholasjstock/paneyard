@@ -72,6 +72,13 @@ class RunSession < ApplicationRecord
     Orchestrator::JobConfig.shared_herdr_session_name?(herdr_session)
   end
 
+  # The operator took this process-backend session over in their own
+  # terminal (`paneyard attach`): its process was stopped on purpose, and the
+  # session stays open until they close it.
+  def taken_over?
+    taken_over_at.present?
+  end
+
   def pane_gone?
     herdr_pane_id.blank?
   end

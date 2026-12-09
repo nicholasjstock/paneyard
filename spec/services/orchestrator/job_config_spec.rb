@@ -13,6 +13,15 @@ RSpec.describe Orchestrator::JobConfig do
     })
   end
 
+  it "stores the process backend, with the headless timeout, and refuses it with herdr's own headless options" do
+    expect(described_class.build!(backend: "process")).to eq(execution_mode: "interactive", finish_policy: "operator_review",
+      job_config: { "backend" => "process", "timeout_minutes" => 240 })
+    expect(described_class.build!(backend: "herdr")[:job_config]).to eq({})
+    expect { described_class.build!(backend: "tmux") }.to raise_error(Orchestrator::SessionBackend::Invalid, /backend/)
+    expect { described_class.build!(backend: "process", mode: "headless") }.to raise_error(described_class::Invalid, /herdr backend/)
+    expect { described_class.build!(backend: "process", mode: "headless", herdr_session: "lab") }.to raise_error(described_class::Invalid)
+  end
+
   it "refuses what is out of range or needs local_handoff" do
     expect { described_class.build!(mode: "batch") }.to raise_error(described_class::Invalid, /mode/)
     expect { described_class.build!(artifacts: [ "x" ]) }.to raise_error(described_class::Invalid, /local_handoff/)

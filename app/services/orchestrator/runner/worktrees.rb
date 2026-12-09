@@ -226,7 +226,7 @@ module Orchestrator
             end
           rescue Timeout::Error
             begin
-              Process.kill("KILL", -process.pid)
+              ::Process.kill("KILL", -process.pid)
             rescue Errno::ESRCH
               # The child exited while its deadline was being handled.
             end
@@ -376,8 +376,13 @@ module Orchestrator
       # (HerdrSessions), which has it open while it runs; once that session
       # is stopped no herdr has it, and git removes it, never the operator's
       # herdr.
+      #
+      # A process-backend worktree (Runner::Process) was made by git, and git
+      # removes it.
       def remove!(repository, path, force: false)
         guard_sandbox!(repository)
+        return git!(repository, "worktree", "remove", *("--force" if force), path.to_s) if Process.worktree?(path)
+
         session = HerdrSessions.worktree_session(path)
         if session
           return HerdrSessions.within(session) { remove_with_herdr!(repository, path, force:) } if HerdrSessions.running?(session)

@@ -10,7 +10,7 @@ module Orchestrator
 
       def replace!(path, content)
         FileUtils.mkdir_p(File.dirname(path))
-        tmp = "#{path}.paneyard-#{Process.pid}.tmp"
+        tmp = "#{path}.paneyard-#{::Process.pid}.tmp"
         File.write(tmp, content)
         File.chmod(File.stat(path).mode & 0o7777, tmp) if File.exist?(path)
         File.rename(tmp, path)

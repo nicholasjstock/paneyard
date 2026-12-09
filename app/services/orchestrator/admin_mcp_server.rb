@@ -37,6 +37,7 @@ module Orchestrator
       ::McpTools::UpdateSettingsTool,
       ::McpTools::UpdateWorkspaceLayoutTool,
       ::McpTools::CloseSessionTool,
+      ::McpTools::TakeOverSessionTool,
       ::McpTools::ReopenSessionTool,
       ::McpTools::MoveRunTool,
       ::McpTools::CancelRunTool,

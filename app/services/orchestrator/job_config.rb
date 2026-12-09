@@ -29,6 +29,12 @@ module Orchestrator
   #   successors      how many follow-up jobs a local handoff may queue, in a
   #                   chain (each successor gets one fewer).
   #   timeoutMinutes  ends a session still holding its slot after this long.
+  #   backend         herdr (default) or process (SessionBackend,
+  #                   docs/process-backend.md): a detached headless CLI with
+  #                   no herdr. Already resolved against the workspace and
+  #                   instance defaults when it reaches build!. A process
+  #                   session is unattended, so it gets the headless timeout;
+  #                   mode headless and herdrSession are herdr's own.
   #
   # Unattended authority (headless, local_handoff, successors) is the
   # operator's to grant, so only /mcp/admin can ask for it; a run session can
@@ -55,7 +61,7 @@ module Orchestrator
 
     # Returns the run attributes: { execution_mode:, finish_policy:, job_config: }.
     def build!(instructions: nil, finish_policy: nil, mode: nil, artifacts: nil, successors: nil, timeout_minutes: nil, herdr_session: nil,
-               from_run: false)
+               backend: nil, from_run: false)
       mode = mode.presence || "interactive"
       finish_policy = finish_policy.presence || "operator_review"
       raise Invalid, "mode must be one of #{Run::EXECUTION_MODES.join(', ')}" unless Run::EXECUTION_MODES.include?(mode)
@@ -67,7 +73,11 @@ module Orchestrator
       artifacts = artifact_patterns!(artifacts)
       successors = integer!(successors, "successors", 0..MAX_SUCCESSORS) || 0
       timeout_minutes = integer!(timeout_minutes, "timeoutMinutes", 1..MAX_TIMEOUT_MINUTES)
-      timeout_minutes ||= DEFAULT_HEADLESS_TIMEOUT_MINUTES if mode == "headless"
+      backend = SessionBackend.validate!(backend.presence || SessionBackend::DEFAULT)
+      if backend == "process" && (mode != "interactive" || herdr_session.present?)
+        raise Invalid, "mode headless and herdrSession are for the herdr backend; a process-backend job is headless already"
+      end
+      timeout_minutes ||= DEFAULT_HEADLESS_TIMEOUT_MINUTES if mode == "headless" || backend == "process"
       herdr_session = shared_herdr_session!(herdr_session, mode)
 
       if finish_policy != "local_handoff" && (artifacts.any? || successors.positive?)
@@ -82,7 +92,8 @@ module Orchestrator
         execution_mode: mode, finish_policy:,
         job_config: {
           "instructions" => instructions.presence, "artifacts" => artifacts.presence,
-          "successors" => (successors if successors.positive?), "timeout_minutes" => timeout_minutes, "herdr_session" => herdr_session
+          "successors" => (successors if successors.positive?), "timeout_minutes" => timeout_minutes, "herdr_session" => herdr_session,
+          "backend" => (backend unless backend == SessionBackend::DEFAULT)
         }.compact
       }
     end

@@ -24,7 +24,9 @@ module Orchestrator
       ::McpTools::ListRunsTool,
       ::McpTools::GetRunTool,
       ::McpTools::ListWorkspacesTool,
-      ::McpTools::SendSessionMessageTool
+      ::McpTools::SendSessionMessageTool,
+      # A process-backend claude's --permission-prompt-tool (headless only).
+      ::McpTools::PermissionPromptTool
     ].freeze
 
     # Belt and braces: clients that surface server instructions (Claude Code

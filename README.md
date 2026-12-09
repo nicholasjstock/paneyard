@@ -301,6 +301,8 @@ The code and the MCP tools call a job a *run* (`queue_run`, `list_runs`, `runId`
 
 If a session dies without reporting, the orchestrator notices within about 30 seconds and frees the slot. Pull requests are yours to open from a pushed branch; the orchestrator never opens, watches or merges them.
 
+**Without herdr.** A job can instead run on the **process backend** (`queue_run`'s `backend: process`, or a workspace or instance default through `update_settings`' `defaultBackend`): the agent runs headless (`claude -p` with stream-json, or `codex exec --json`) as a detached process with its output in files, in a plain git worktree, and no herdr pane or layout. It survives a Paneyard restart, `get_run` shows the tail of its transcript and, new with this backend, its cost and token usage, a permission it needs becomes a `blocked` report, and `bin/paneyard attach <run>` stops it and resumes its conversation interactively in your terminal. herdr stays the default. [docs/process-backend.md](./docs/process-backend.md) has the design.
+
 
 Only when the operator explicitly asks to **end the job/session**, the agent completes every requested action and calls the run-session-only `job_finished` tool with a final Markdown `summary`. For example: "merge into main, then end the job" or "push the branch, create a PR, then end the job." A push, PR creation or merge alone is not permission to end: the agent reports through `report_idle` and keeps the pane open. This is the narrow exception allowing an agent to close its own session. Paneyard verifies the actual local branch tip and worktree HEAD are in the run's own base branch, or that the clean worktree HEAD matches the branch tip at its actual configured push destination. Push verification queries the remote directly; stale remote-tracking refs do not count. It uses the branch's configured upstream remote/ref, or `origin` and the run's branch name when no upstream is configured. Failed verification before shutdown leaves the session open; a cleanup failure after shutdown keeps the worktree for retry.
 
@@ -352,6 +354,7 @@ Pane layouts are set per workspace ([above](#workspace-layouts)). Paneyard sets 
 ## Documentation
 
 - [docs/herdr-plugin-plan.md](./docs/herdr-plugin-plan.md) — how the herdr plugin is put together, and why.
+- [docs/process-backend.md](./docs/process-backend.md) — running a job's session without herdr: what replaces each part of herdr, and what is not offered.
 - [docs/operating.md](./docs/operating.md) — running the orchestrator day to day: preparing repositories, base branches, git and cleanup rules, workspace layouts, MCP endpoints, troubleshooting a failed launch.
 - [docs/README.md](./docs/README.md) — index of the design records behind the current architecture.
 - [AGENTS.md](./AGENTS.md) — the architecture and conventions guide for anyone (human or agent) changing this codebase.

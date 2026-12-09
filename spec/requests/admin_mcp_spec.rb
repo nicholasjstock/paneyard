@@ -18,7 +18,7 @@ RSpec.describe "the admin MCP endpoint", type: :request do
 
     expect(names).to contain_exactly("ping_tool", "queue_run", "list_runs", "get_run", "list_workspaces", "list_models", "list_runners", "register_workspace", "register_runner",
       "create_workspace", "get_settings", "update_settings", "update_workspace_layout", "close_session", "reopen_session", "move_run", "cancel_run",
-      "update_run_dependencies", "open_lobby", "send_session_message")
+      "update_run_dependencies", "open_lobby", "send_session_message", "take_over_session")
   end
 
   it "tells clients how to find or register the workspace before queuing" do

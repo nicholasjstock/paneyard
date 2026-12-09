@@ -82,6 +82,12 @@ module PaneyardPlugin
       @mcp.call_tool("close_session", runId: run_id, workspace:)
     end
 
+    # {"cwd", "command", "args", "cliSessionId", ...}: a process-backend
+    # job's session stopped and handed over (paneyard attach).
+    def take_over(run_id, workspace:)
+      @mcp.call_tool("take_over_session", runId: run_id, workspace:)
+    end
+
     def reopen(run_id, workspace:)
       @mcp.call_tool("reopen_session", runId: run_id, workspace:)
     end

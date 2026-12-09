@@ -156,6 +156,16 @@ class Run < ApplicationRecord
     job_config["herdr_session"].presence
   end
 
+  # Which backend runs its session (Orchestrator::SessionBackend): herdr, or
+  # process (docs/process-backend.md), chosen when it was queued.
+  def backend
+    job_config["backend"].presence || Orchestrator::SessionBackend::DEFAULT
+  end
+
+  def process_backend?
+    backend == "process"
+  end
+
   # Past this long, RunSessionRunner.refresh! ends the session as failed.
   def timeout_minutes
     job_config["timeout_minutes"].presence&.to_i

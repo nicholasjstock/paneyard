@@ -6,7 +6,7 @@ module Orchestrator
     # socket, git on local checkouts, signals to local pids. Its public methods
     # are the whole runner interface -- a runner on another machine would
     # answer the same calls with the same plain data -- and the modules beside
-    # it (Runner::Herdr, SessionLauncher, SessionLayout, SessionArgs,
+    # it (Runner::Herdr, Runner::Process, SessionLauncher, SessionLayout, SessionArgs,
     # Worktrees, Repositories, Projects, GitHub, ClaudeTrust, CodexTrust, ConfigFile,
     # ModelDiscovery, Attachments, Transcripts, RunTransfer) are its internals, which nothing outside
     # Orchestrator::Runner uses.
@@ -35,9 +35,10 @@ module Orchestrator
       def ping
         # capabilities: what this runner's code can do that an older one's
         # could not; "herdr_sessions" is headless runs (HerdrSessions),
-        # "shared_herdr_sessions" headless runs sharing one named session.
+        # "shared_herdr_sessions" headless runs sharing one named session,
+        # "process_backend" sessions without herdr (Runner::Process).
         { "hostname" => Socket.gethostname, "runtime_root" => runtime_root,
-          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff] }
+          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend] }
       end
 
       # --- Worktrees --------------------------------------------------------
@@ -57,8 +58,14 @@ module Orchestrator
       # the ids come back qualified with its name (HerdrSessions), plus
       # "herdr_session". `expected_base_sha` starts a new branch at that
       # commit of base_branch (a local handoff's successor).
-      def provision_worktree(repository_path:, branch:, base_branch:, label:, current_target_root: nil, expected_base_sha: nil, herdr_session: nil)
+      #
+      # `backend` "process" makes the worktree with plain git and no herdr
+      # workspace (Runner::Process); the ids it returns are the process
+      # session's, which every session call below is routed by.
+      def provision_worktree(repository_path:, branch:, base_branch:, label:, current_target_root: nil, expected_base_sha: nil, herdr_session: nil,
+                             backend: nil)
         options = { repository_path:, branch:, base_branch:, label:, current_target_root:, expected_base_sha: }
+        return Process.provision_worktree(**options) if backend == "process"
         return Worktrees.provision!(**options) if herdr_session.blank?
 
         HerdrSessions.ensure!(herdr_session, log_dir: File.join(runtime_root, "herdr-sessions", herdr_session))
@@ -207,6 +214,8 @@ module Orchestrator
       # Returns { "workspace_id", "tab_id", "pane_id", "mcp_config_path",
       # "prompt_path" }.
       def open_session(spec)
+        return Process.open(spec, runtime_root:) if Process.own?(spec[:herdr_pane_id])
+
         session, raw = unqualified_spec(spec)
         opened = herdr_in(session) { SessionLauncher.open(raw, runtime_root:) }
         qualify(session, opened)
@@ -218,6 +227,8 @@ module Orchestrator
       # A launch whose every start lost it raises SessionLauncher::PromptLost,
       # a LaunchError with the records in #lost_prompts.
       def launch_agent(spec, pane_id:, mcp_config_path:)
+        return Process.launch(spec, pane_id:, mcp_config_path:, runtime_root:) if Process.own?(pane_id)
+
         session, raw = unqualified_spec(spec)
         herdr_in(session) { SessionLauncher.launch(raw, pane_id: HerdrSessions.split(pane_id).last, mcp_config_path:) }
       end
@@ -228,7 +239,12 @@ module Orchestrator
       #
       # A headless session's pane is gone with its named session: stopped,
       # crashed or lost to a reboot.
+      #
+      # A process-backend session also answers "usage": its cost and token
+      # counts so far, read from its stream (Runner::Process).
       def agent_state(pane_id)
+        return Process.state(runtime_root, pane_id) if Process.own?(pane_id)
+
         session, pane_id = HerdrSessions.split(pane_id)
         return nil if session && !HerdrSessions.running?(session)
 
@@ -242,13 +258,20 @@ module Orchestrator
 
       # Submits text to the agent as its own live input.
       def send_prompt(pane_id, text)
+        return Process.send_prompt(runtime_root, pane_id, text) if Process.own?(pane_id)
+
         session, pane_id = HerdrSessions.split(pane_id)
         herdr_in(session) { Herdr.agent_prompt(pane_id, text) }
         nil
       end
 
       # The pane's newest lines, or nil when it cannot be read.
+      #
+      # A process-backend session has no screen: this is the tail of its
+      # transcript.
       def snapshot(pane_id, lines:, source: "recent")
+        return Process.snapshot(runtime_root, pane_id, lines:) if Process.own?(pane_id)
+
         session, pane_id = HerdrSessions.split(pane_id)
         return Herdr.pane_read(pane_id, source:, lines:) unless session
         return nil unless HerdrSessions.running?(session)
@@ -259,7 +282,7 @@ module Orchestrator
       end
 
       def process_alive?(pid)
-        Process.kill(0, pid)
+        ::Process.kill(0, pid)
         true
       rescue Errno::ESRCH
         false
@@ -272,7 +295,7 @@ module Orchestrator
       def terminate(pid)
         return unless Sandbox.allows_signal?(pid)
 
-        Process.kill("SIGTERM", -pid)
+        ::Process.kill("SIGTERM", -pid)
         nil
       rescue Errno::ESRCH, Errno::EPERM
         nil
@@ -283,7 +306,10 @@ module Orchestrator
       # A headless run's workspace is the whole of its own named session, so
       # the session is stopped with it (which takes every process in it
       # down). In a shared session only the run's own workspace is closed.
+      #
+      # A process-backend session has no workspace: its process is stopped.
       def close_workspace(workspace_id, path: nil)
+        return Process.close(runtime_root, workspace_id) if Process.own?(workspace_id)
         return close_workspace!(workspace_id, path:) if HerdrSessions.split(workspace_id).first
 
         Herdr.workspace_close(workspace_id)
@@ -301,6 +327,8 @@ module Orchestrator
       # so in a shared session an id kept by a job that has since ended can
       # name another job's workspace.
       def close_workspace!(workspace_id, path: nil)
+        return Process.close(runtime_root, workspace_id) if Process.own?(workspace_id)
+
         session, workspace_id = HerdrSessions.split(workspace_id)
         return herdr { Herdr.workspace_close!(workspace_id) } unless session
 
@@ -311,6 +339,17 @@ module Orchestrator
         end
         HerdrSessions.stop!(session) unless HerdrSessions.shared_name?(session)
         nil
+      end
+
+      # The operator taking a process-backend session over in their own
+      # terminal (`paneyard attach`): stops its process and returns the
+      # interactive command that resumes its conversation there, { "cwd",
+      # "command", "args", "cli_session_id" }. A herdr session is attached
+      # with herdr instead.
+      def take_over_session(pane_id)
+        raise Error, "only a process-backend session can be taken over; attach to a herdr session with herdr" unless Process.own?(pane_id)
+
+        Process.take_over(runtime_root, pane_id)
       end
 
       def workspace_holds?(workspace_id, path)

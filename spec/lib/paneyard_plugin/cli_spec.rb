@@ -36,6 +36,39 @@ RSpec.describe PaneyardPlugin::Cli do
 
   after { FileUtils.rm_rf(state) }
 
+  describe "attach" do
+    let(:worktree) { Dir.mktmpdir("attach-worktree") }
+    let(:execs) { [] }
+
+    def attach(*argv)
+      env = { "HERDR_PLUGIN_STATE_DIR" => state, "HERDR_PLUGIN_CONFIG_DIR" => state, "PATH" => ENV["PATH"] }
+      described_class.new(env:, out:, exec: ->(cwd, command, args) { execs << [ cwd, command, args ] }).call([ "attach", *argv ])
+    end
+
+    after { FileUtils.rm_rf(worktree) }
+
+    it "takes a process-backend job over and resumes its conversation in its worktree, in this terminal" do
+      allow(client).to receive(:runs).and_return([
+        [ { "name" => "other" }, { "runs" => [ { "runId" => "run-1" } ] } ],
+        [ { "name" => "paneyard" }, { "runs" => [ { "runId" => "run-2" } ] } ]
+      ])
+      expect(client).to receive(:take_over).with("run-2", workspace: "paneyard").and_return(
+        "cwd" => worktree, "command" => "claude", "args" => %w[--resume abc --permission-mode bypassPermissions], "cliSessionId" => "abc"
+      )
+
+      expect(attach("run-2")).to eq(0)
+      expect(execs).to eq([ [ worktree, "claude", %w[--resume abc --permission-mode bypassPermissions] ] ])
+      expect(out.string).to include("Took run-2 over", "abc")
+    end
+
+    it "says how when no run is given, or the job is not live" do
+      expect(attach).to eq(1)
+      allow(client).to receive(:runs).and_return([ [ { "name" => "paneyard" }, { "runs" => [] } ] ])
+      expect(attach("run-9")).to eq(1)
+      expect(execs).to be_empty
+    end
+  end
+
   describe "menu-ui" do
     it "routes one menu choice without requiring separate global key bindings" do
       run_cli("menu-ui", input: "l\n") do |cli|

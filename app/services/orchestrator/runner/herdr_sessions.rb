@@ -232,9 +232,9 @@ module Orchestrator
       # inherit its environment, so it gets session_env, not Paneyard's own.
       def start_real(name, log)
         Sandbox.guard_real_herdr_session!
-        pid = Process.spawn(session_env, herdr_bin, "--session", name, "server",
+        pid = ::Process.spawn(session_env, herdr_bin, "--session", name, "server",
           in: File::NULL, out: [ log, "a" ], err: [ :child, :out ], pgroup: true, unsetenv_others: true)
-        Process.detach(pid)
+        ::Process.detach(pid)
       rescue Sandbox::Violation => error
         raise Error, error.message
       rescue SystemCallError => error
@@ -322,16 +322,16 @@ module Orchestrator
 
         def start(name, socket_path, log:)
           FileUtils.mkdir_p(dir)
-          pid = Process.spawn(RbConfig.ruby, Rails.root.join("script/fake_herdr").to_s, socket_path,
+          pid = ::Process.spawn(RbConfig.ruby, Rails.root.join("script/fake_herdr").to_s, socket_path,
             in: File::NULL, out: [ log, "a" ], err: [ :child, :out ], pgroup: true)
-          Process.detach(pid)
+          ::Process.detach(pid)
           File.write(File.join(dir, "#{name}.pid"), pid.to_s)
         end
 
         def stop(name, socket_path)
           pid_file = File.join(dir, "#{name}.pid")
           pid = File.read(pid_file).to_i if File.exist?(pid_file)
-          Process.kill("TERM", pid) if pid&.positive?
+          ::Process.kill("TERM", pid) if pid&.positive?
         rescue Errno::ESRCH, Errno::EPERM
           nil
         ensure

@@ -10,12 +10,14 @@ module Orchestrator
   #
   # Accepted trade-off, unchanged from the original interactive-mode work: a
   # real interactive TUI's output is human-rendered, not structured JSON, so
-  # there is no cost/usage/token accounting for a session. That was only ever
-  # recoverable from `--print --output-format stream-json`, which is exactly
-  # the mode this design abandons in order to let an operator watch the real
-  # thing. Do not treat missing cost data as a bug. (The one thing that IS
-  # recoverable is the CLI's own session id, which herdr reports via
-  # agent.get's agent_session -- see #refresh!.)
+  # there is no cost/usage/token accounting for a herdr session. That was only
+  # ever recoverable from `--print --output-format stream-json`, which is
+  # exactly the mode the herdr backend abandons in order to let an operator
+  # watch the real thing. Do not treat missing cost data there as a bug. (The
+  # one thing that IS recoverable is the CLI's own session id, which herdr
+  # reports via agent.get's agent_session -- see #refresh!.) The process
+  # backend (docs/process-backend.md) runs that stream-json mode, and its
+  # runner reports usage with the agent state, which #refresh! records.
   module RunSessionRunner
     module_function
 
@@ -53,6 +55,7 @@ module Orchestrator
       begin
         runner = runner_for(session)
         require_headless_support!(runner, run) if run.headless?
+        require_process_support!(runner, run) if run.process_backend?
         # herdr makes the worktree and its workspace in one call; both are
         # recorded before anything else, so a launch that fails -- or a worker
         # that dies mid-launch -- still leaves a pane to read, a workspace to
@@ -80,6 +83,8 @@ module Orchestrator
         session.with_lock do
           session.update!(pid: launched.fetch("pid"), lost_prompts: launched.fetch("lost_prompts"),
             started_at: Time.current, last_seen_at: Time.current,
+            # The process backend knows it by now (Runner::Process.launch).
+            **(launched["cli_session_id"].present? ? { cli_session_id: launched["cli_session_id"] } : {}),
             **(session.status == "starting" ? { status: "running" } : {}))
         end
         session
@@ -122,6 +127,13 @@ module Orchestrator
 
       raise Runner::LaunchError, "runner #{run.runner.name} does not support shared herdr sessions " \
         "(herdrSession #{run.shared_herdr_session}); update Paneyard there, or queue the run without herdrSession"
+    end
+
+    def require_process_support!(runner, run)
+      return if Array(runner.ping["capabilities"]).include?("process_backend")
+
+      raise Runner::LaunchError, "runner #{run.runner.name} does not support the process backend; update Paneyard there, " \
+        "or queue the run with backend herdr"
     end
 
     # A resumed CLI that cannot find its conversation exits at once -- both
@@ -167,7 +179,9 @@ module Orchestrator
         herdr_pane_id: session.herdr_pane_id,
         # A headless run's named herdr session (Runner::HerdrSessions); absent
         # otherwise, so an interactive spec is what it always was.
-        **(session.herdr_session.present? ? { herdr_session: session.herdr_session } : {})
+        **(session.herdr_session.present? ? { herdr_session: session.herdr_session } : {}),
+        # Likewise the process backend (Runner::Process), only when chosen.
+        **(run.process_backend? ? { backend: run.backend } : {})
       }
     end
 
@@ -268,8 +282,12 @@ module Orchestrator
     # was about to launch the CLI into that now-deleted directory (it exits
     # at once; herdr never sees it start). start!'s own rescue already fails
     # a launch that goes wrong.
+    #
+    # A session the operator took over (take_over!) is theirs: its process
+    # was stopped on purpose, so it is left alone until they close it.
     def refresh!(session)
       return session if session.ended?
+      return session if session.taken_over?
       return session if session.status == "starting" && session.created_at > STARTING_GRACE.ago
       return mark_pane_lost!(session) if session.pane_gone?
       return time_out!(session) if timed_out?(session)
@@ -287,6 +305,8 @@ module Orchestrator
       attributes = { agent_status: agent["agent_status"], last_seen_at: Time.current }
       cli_session_id = agent["cli_session_id"]
       attributes[:cli_session_id] = cli_session_id if cli_session_id.present?
+      # Cost and tokens, which only a process-backend session reports.
+      attributes[:usage] = agent["usage"] if agent["usage"].present?
       session.update!(**attributes)
       notify_blocked(session) if session.headless? && agent["agent_status"] == "blocked" && previous_status != "blocked"
 
@@ -422,6 +442,23 @@ module Orchestrator
       )
     rescue StandardError => error
       Rails.logger.warn("[RunSessionRunner] could not notify that #{session.run.run_id} is blocked: #{error.message}")
+    end
+
+    # `paneyard attach`: the operator takes a live process-backend session
+    # over in their own terminal. The runner stops its process and answers
+    # with the command that resumes its conversation interactively; the
+    # session stays open (slot, capability, worktree) and is marked taken
+    # over, so refresh! no longer treats the stopped process as lost. The
+    # operator closes it when they are done, as any session. A herdr
+    # session's runner refuses (it is attached with herdr).
+    def take_over!(session)
+      raise Error, "session #{session.id} is not live" unless session.live?
+      raise Error, "session #{session.id} has no process session" if session.pane_gone?
+
+      keep_last_screen!(session)
+      taken = runner_for(session).take_over_session(session.herdr_pane_id)
+      session.update!(taken_over_at: Time.current, agent_status: "idle", cli_session_id: taken["cli_session_id"], last_seen_at: Time.current)
+      taken
     end
 
     def runner_for(session)

@@ -33,6 +33,9 @@ module McpTools
         mode: run.execution_mode,
         # operator_review, or local_handoff: the session ends itself.
         finish_policy: run.finish_policy,
+        # herdr, or process: a headless CLI process without herdr
+        # (docs/process-backend.md).
+        backend: run.backend,
         session: session && session_summary(session, run:),
         started_at: run.started_at&.iso8601,
         stopped_at: run.stopped_at&.iso8601,
@@ -50,6 +53,9 @@ module McpTools
         job_config: run.job_config.presence,
         # The prompt the latest session was given, on the runner.
         prompt_path: run.latest_session&.prompt_path,
+        # A live process-backend session has no pane to look at: the tail of
+        # its transcript instead.
+        transcript_tail: transcript_tail(run),
         # A local handoff's successor: the run it follows and the commit it
         # starts from.
         handoff_from_run_id: run.handoff_from_run_id,
@@ -134,14 +140,32 @@ module McpTools
         finalization_ready_at: session.finalization_ready_at&.iso8601,
         finalization_completed_at: session.finalization_completed_at&.iso8601,
         finalization_error: session.finalization_error,
-        last_seen_at: session.last_seen_at&.iso8601
+        last_seen_at: session.last_seen_at&.iso8601,
+        # A process-backend session's cost and tokens so far, from its
+        # stream: cost_usd (claude only), input/output/cache tokens, turns.
+        usage: session.usage.presence,
+        # When the operator took it over (`paneyard attach`).
+        taken_over_at: session.taken_over_at&.iso8601
       }.compact
+    end
+
+    def transcript_tail(run)
+      session = run.live_session
+      return unless run.process_backend? && session && !session.pane_gone?
+
+      Orchestrator::RunSessionRunner.snapshot(session, lines: 60)
+    rescue Orchestrator::Runner::Error
+      nil
     end
 
     # How the operator observes or takes over a live headless session: the
     # same agent process, in its own named herdr session, on the run's
     # runner. Detaching leaves it running.
     def attach(session, run)
+      if run.process_backend? && session.live? && !session.taken_over?
+        return { command: "paneyard attach #{run.run_id}", runner: run.runner&.name,
+                 note: "Stops the headless process and resumes its conversation interactively in your terminal." }
+      end
       return unless session.headless? && session.live?
 
       remote = run.runner&.remote?

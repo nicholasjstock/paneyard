@@ -1,0 +1,174 @@
+#!/usr/bin/env ruby
+# Runs one process-backend session's agent CLI (Orchestrator::Runner::Process,
+# docs/process-backend.md). Plain Ruby: it never loads Rails or Bundler, so it
+# outlives any restart of the Paneyard process that started it.
+#
+#   script/process_session <session dir>
+#
+# The session directory holds everything, so the runner finds the session
+# again from it after a restart:
+#
+#   launch.json    what to run (written by the runner, mode 0600)
+#   prompt.txt     the first input, if launch.json names it
+#   inbox/         later inputs, one JSON file ({"text"}) each, taken in
+#                  name order and moved to inbox/delivered/
+#   events.jsonl   the CLI's stream-json stdout, line by line, plus this
+#                  script's own paneyard_* events: paneyard_input (an input
+#                  was delivered), paneyard_turn_end (a codex turn's process
+#                  exited), paneyard_exit (the session is over)
+#   stderr.log     the CLI's stderr
+#
+# claude runs once, `claude -p --input-format stream-json ...`, and each input
+# is written to its stdin as a stream-json user message; the session ends when
+# claude exits. codex has no streaming input, so each input is one
+# `codex exec --json ... -` process (`exec ... resume <thread> -` after the
+# first), with the input on its stdin; the session ends only when it is
+# stopped, or when its first turn never started a thread.
+#
+# This script leads the session's process group, so SIGTERM to the group
+# (Runner::Local#terminate) ends it and the CLI together.
+require "fileutils"
+require "json"
+require "time"
+
+class ProcessSession
+  POLL_SECONDS = 0.2
+  INPUT_RECORD_CHARS = 4000
+
+  def initialize(dir)
+    @dir = dir
+    @launch = JSON.parse(File.read(File.join(dir, "launch.json")))
+    @inbox = File.join(dir, "inbox")
+    FileUtils.mkdir_p(File.join(@inbox, "delivered"))
+    @events = File.open(File.join(dir, "events.jsonl"), "a")
+    @events.sync = true
+    @lock = Mutex.new
+  end
+
+  def run
+    status = @launch.fetch("driver") == "codex" ? run_codex : run_claude
+    event("type" => "paneyard_exit", "status" => status)
+    exit(status.to_i.clamp(0, 255))
+  end
+
+  private
+
+  def run_claude
+    input, writer = IO.pipe
+    reader, output = IO.pipe
+    pid = spawn_cli(@launch.fetch("argv"), in: input, out: output)
+    input.close
+    output.close
+    copier = copy_events(reader)
+    each_input(alive: -> { !exited?(pid) }) do |text|
+      writer.puts(JSON.generate("type" => "user", "message" => { "role" => "user", "content" => [ { "type" => "text", "text" => text } ] }))
+      writer.flush
+    end
+    status = wait(pid)
+    copier.join
+    status
+  rescue Errno::EPIPE
+    status = wait(pid)
+    copier&.join
+    status
+  end
+
+  def run_codex
+    thread_id = @launch["resume_session_id"]
+    first = true
+    status = 0
+    each_input(alive: -> { true }) do |text|
+      argv = [ *@launch.fetch("exec_argv"), *(thread_id ? [ "resume", thread_id ] : [ "-C", @launch.fetch("cwd") ]), "-" ]
+      input, writer = IO.pipe
+      reader, output = IO.pipe
+      pid = spawn_cli(argv, in: input, out: output)
+      input.close
+      output.close
+      copier = copy_events(reader) { |line| thread_id ||= thread_started(line) }
+      writer.write(text)
+      writer.close
+      status = wait(pid)
+      copier.join
+      event("type" => "paneyard_turn_end", "status" => status)
+      # A first turn that never started a thread (a resume of a
+      # conversation codex does not have, a bad flag) leaves nothing to go on
+      # with: end, so the launch sees it fail.
+      return status if first && thread_id.nil?
+
+      first = false
+    end
+    status
+  end
+
+  # Yields each input in turn: prompt.txt first, then the inbox, until
+  # `alive` says the CLI is gone.
+  def each_input(alive:)
+    prompt = @launch["prompt_path"]
+    deliver(File.read(prompt)) { |text| yield text } if prompt && File.exist?(prompt)
+    while alive.call
+      pending = Dir.glob(File.join(@inbox, "*.json")).sort
+      if pending.empty?
+        sleep POLL_SECONDS
+        next
+      end
+      pending.each do |path|
+        text = JSON.parse(File.read(path)).fetch("text").to_s
+        File.rename(path, File.join(@inbox, "delivered", File.basename(path)))
+        deliver(text) { |input| yield input }
+        break unless alive.call
+      end
+    end
+  end
+
+  def deliver(text)
+    event("type" => "paneyard_input", "at" => Time.now.utc.iso8601, "chars" => text.length,
+      "text" => text.length > INPUT_RECORD_CHARS ? "#{text[0, INPUT_RECORD_CHARS]}\n[... #{text.length - INPUT_RECORD_CHARS} more characters]" : text)
+    yield text
+  end
+
+  def spawn_cli(argv, **io)
+    Process.spawn(*argv, **io, err: [ File.join(@dir, "stderr.log"), "a" ], chdir: @launch.fetch("cwd"))
+  end
+
+  def copy_events(reader)
+    Thread.new do
+      reader.each_line do |line|
+        line = line.chomp
+        next if line.empty?
+
+        @lock.synchronize { @events.puts(line) }
+        yield line if block_given?
+      end
+    ensure
+      reader.close
+    end
+  end
+
+  def thread_started(line)
+    event = JSON.parse(line)
+    event["thread_id"] if event["type"] == "thread.started"
+  rescue JSON::ParserError
+    nil
+  end
+
+  def exited?(pid)
+    return true if @exit_status
+
+    _pid, status = Process.wait2(pid, Process::WNOHANG)
+    return false unless status
+
+    @exit_status = status
+    true
+  end
+
+  def wait(pid)
+    status = @exit_status || Process.wait2(pid).last
+    status.exitstatus || 128 + status.termsig.to_i
+  end
+
+  def event(hash)
+    @lock.synchronize { @events.puts(JSON.generate(hash)) }
+  end
+end
+
+ProcessSession.new(ARGV.fetch(0)).run if $PROGRAM_NAME == __FILE__

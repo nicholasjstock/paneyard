@@ -237,7 +237,7 @@ module Orchestrator
         return if group_id.nil? || group_id == info["shell_pid"]
         raise LaunchError, "will not signal process group #{group_id} in pane #{pane_id} to restart #{kind}" unless Sandbox.allows_signal?(group_id)
 
-        Process.kill("SIGTERM", -group_id)
+        ::Process.kill("SIGTERM", -group_id)
       rescue Errno::ESRCH
         nil
       end
@@ -352,8 +352,8 @@ module Orchestrator
       # (Herdr::Unreachable for a missing or refused socket) still fails the
       # launch at once.
       def deliver_prompt(pane_id, text, run_id:)
-        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        seconds = -> { (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(1) }
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        seconds = -> { (::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started).round(1) }
         Herdr.agent_prompt(pane_id, text)
         { seconds: seconds.call, timed_out: false }
       rescue Herdr::TimedOut => error
@@ -436,8 +436,8 @@ module Orchestrator
       # above, and the launch goes ahead as it does there.
       def submit_prompt_if_unsent!(pane_id, run_id:, prompt: nil)
         prompt_note = prompt_timing(prompt)
-        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        elapsed = -> { (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(1) }
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        elapsed = -> { (::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started).round(1) }
         history = []
         window = sample_prompt_status(pane_id, PROMPT_SUBMIT_POLL_ATTEMPTS, first_sleep: false)
         history.concat(window)

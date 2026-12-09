@@ -1,0 +1,4 @@
+#!/bin/sh
+# `paneyard <command>`: the plugin's CLI outside herdr, e.g. `paneyard attach
+# <run>` (lib/paneyard_plugin/cli.rb). Same as bin/herdr-plugin.
+exec "$(dirname "$0")/herdr-plugin" "$@"
