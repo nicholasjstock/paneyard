@@ -389,7 +389,8 @@ module PaneyardSandbox
     # What this shell may carry from a herdr pane, a plugin daemon or
     # Bundler: unset, so nothing reaches the operator's herdr or state.
     def scrubbed_env
-      ENV.keys.grep(/\A(HERDR_|PANEYARD_|BUNDLE|BUNDLER_|RUBYOPT\z|RUBYLIB\z|GEM_|CLAUDE_|CODEX_)/).to_h { |key| [ key, nil ] }
+      pattern = /\A(HERDR_|PANEYARD_|BUNDLE|BUNDLER_|GEM_|CLAUDE_|CODEX_|(RUBYOPT|RUBYLIB|RAILS_ENV|RACK_ENV|SECRET_KEY_BASE|PORT|PIDFILE|BINDING)\z)/
+      ENV.keys.grep(pattern).to_h { |key| [ key, nil ] }
     end
 
     def instance_env
