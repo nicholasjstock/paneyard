@@ -104,6 +104,8 @@ By default each headless job gets a session of its own, `pyd-<run>`. A caller th
 
 Confirmed on real herdr 0.9.3 before this was built: jobs' workspaces group under the project's primary workspace, and closing one job's workspace leaves the others running. Checked again with a scratch session: herdr did not reuse a closed workspace's id (`w5` came after closing `w1`–`w4`), and closing a closed one answers `workspace_not_found`. Ids start again from `w1` if the session's server restarts, so Paneyard does not close a job's workspace a second time once `worktree.remove` has closed it, where the id might by then be another job's.
 
+`script/smoke_shared_herdr_session` checks this behaviour against the real herdr binary, with a scripted stand-in for the agent, in a scratch herdr setup: one server for four jobs in two projects, one primary workspace per project, finishing, stopping and timing out closing only their own workspace, one notification for a blocked agent, a stale id after a server restart, and a job without `herdrSession` keeping a session of its own.
+
 ## Waiting at a question
 
 Nobody is watching a headless job, so when its agent stops at a question or an approval prompt (herdr's agent status `blocked`), the reconciler (every 30 s) sends a notification to your own herdr: *Run &lt;id&gt; is waiting for you*, with the attach command. It is sent once each time the status changes to `blocked`, not on every check. This applies to every headless job, shared session or not. For a run on a remote runner it goes to the herdr on that machine.

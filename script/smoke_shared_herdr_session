@@ -1,0 +1,16 @@
+#!/usr/bin/env ruby
+# Smoke test: headless jobs sharing one named herdr session (queue_run's
+# herdrSession), against the real herdr binary, through a real isolated
+# Paneyard instance, with a scripted stand-in agent (script/smoke_claude): no
+# model is called. See PaneyardSandbox::SharedHerdrSmoke for what it checks
+# and how it stays away from the operator's herdr, daemon and sessions.
+#
+# Usage: script/smoke_shared_herdr_session [OUTPUT_DIR]
+#   prints PASS/FAIL per check and exits non-zero on any failure; with
+#   OUTPUT_DIR, also writes summary.json, provenance.json and the logs there.
+#   PANEYARD_HERDR_BIN picks the herdr binary (default: herdr on PATH).
+#   Takes about four minutes, most of it waiting out a one-minute timeout.
+require_relative "../lib/paneyard_sandbox/shared_herdr_smoke"
+
+passed = PaneyardSandbox::SharedHerdrSmoke.new(app_root: File.expand_path("..", __dir__), out_dir: ARGV[0]).call
+exit(passed ? 0 : 1)

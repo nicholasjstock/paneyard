@@ -1,0 +1,126 @@
+#!/usr/bin/env ruby
+# A scripted stand-in for the claude CLI inside a REAL herdr pane, for
+# script/smoke_shared_herdr_session. No model is called. Unlike
+# script/fake_agent (whose fake herdr is told its state over stdout), real
+# herdr 0.9.3 reads claude's state off the screen with its claude detection
+# manifest, so this draws what that manifest matches:
+#
+#   idle     the terminal title "✳ Claude Code" (rule osc_title_idle)
+#   working  the title "⠂ Claude Code" (osc_title_working)
+#   blocked  a Bash permission prompt (bash_permission_prompt)
+#
+# herdr recognises it as claude by its process name, so it has to be started
+# through a link to ruby named `claude` (the smoke test's shim does that).
+#
+# It takes the prompt herdr's agent.prompt types (bracketed paste, then
+# Enter) and does what a `[smoke: <mode>]` directive in it says:
+#
+#   idle      report_idle done over /mcp/run, then wait
+#   finish    job_finished (outcome done) over /mcp/run
+#   blocked   stop at a permission prompt and stay there
+#   (none)    nothing: stay idle
+#
+# The MCP URL and bearer come from the --mcp-config file Paneyard launched it
+# with, as for the real CLI.
+require "io/console"
+require "json"
+require_relative "../lib/paneyard_sandbox/mcp_client"
+
+class SmokeClaude
+  DIRECTIVE = /\[smoke:\s*([a-z]+)\]/
+  PASTE_START = "\e[200~".freeze
+  PASTE_END = "\e[201~".freeze
+
+  def initialize(argv)
+    @argv = argv
+    $stdout.sync = true
+  end
+
+  def run
+    %w[TERM HUP INT].each { |signal| trap(signal) { exit 0 } }
+    print "\e[?2004h"
+    idle("Claude Code stand-in (smoke test), pid #{Process.pid}")
+    read_prompts { |text| handle(text) }
+  end
+
+  private
+
+  def read_prompts
+    buffer = +""
+    pasting = false
+    $stdin.raw do |input|
+      loop do
+        buffer << input.readpartial(4096)
+        loop do
+          if pasting
+            stop = buffer.index(PASTE_END) or break
+            @text << buffer.slice!(0, stop)
+            buffer.slice!(0, PASTE_END.size)
+            pasting = false
+          elsif (start = buffer.index(PASTE_START)) && (buffer.index("\r").nil? || start < buffer.index("\r"))
+            (@text ||= +"") << buffer.slice!(0, start)
+            buffer.slice!(0, PASTE_START.size)
+            pasting = true
+          elsif (enter = buffer.index("\r"))
+            text = (@text || +"") << buffer.slice!(0, enter)
+            buffer.slice!(0, 1)
+            @text = nil
+            yield text unless text.strip.empty?
+          else
+            break
+          end
+        end
+      end
+    end
+  rescue EOFError
+    nil
+  end
+
+  def handle(text)
+    title("⠂ Claude Code")
+    say("received a #{text.length}-character prompt")
+    # Sustained "working", as SessionLauncher wants to see after its prompt.
+    sleep 3
+    case text[DIRECTIVE, 1]
+    when "idle" then call("report_idle", outcome: "done", summary: "Smoke stand-in in #{Dir.pwd}: idle.")
+    when "finish" then call("job_finished", outcome: "done", summary: "Smoke stand-in in #{Dir.pwd}: finished.")
+    when "blocked" then return blocked
+    end
+    idle("waiting")
+  end
+
+  def call(tool, **arguments)
+    config = JSON.parse(File.read(@argv[@argv.index("--mcp-config") + 1])).dig("mcpServers", "paneyard")
+    token = config.dig("headers", "Authorization").to_s.delete_prefix("Bearer ")
+    result = PaneyardSandbox::McpClient.new(config.fetch("url"), token:).call_tool(tool, **arguments)
+    say("#{tool}: #{JSON.generate(result)[0, 200]}")
+  rescue StandardError => error
+    say("#{tool} failed: #{error.class}: #{error.message}")
+  end
+
+  def blocked
+    clear
+    title("✳ Claude Code")
+    say("Bash command\r\n\r\n  rm -rf build\r\n\r\nDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n\r\nEsc to cancel")
+  end
+
+  def idle(line)
+    clear
+    title("✳ Claude Code")
+    say(line)
+  end
+
+  def clear
+    print "\e[3J\e[2J\e[H"
+  end
+
+  def title(text)
+    print "\e]0;#{text}\a"
+  end
+
+  def say(text)
+    print "#{text}\r\n"
+  end
+end
+
+SmokeClaude.new(ARGV).run
