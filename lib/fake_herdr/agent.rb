@@ -4,6 +4,7 @@ require "json"
 require "securerandom"
 require "tmpdir"
 require_relative "../paneyard_sandbox/mcp_client"
+require_relative "../paneyard_sandbox/smoke_player"
 
 module FakeHerdr
   # The process FakeHerdr::Server launches in place of claude or codex.
@@ -261,6 +262,8 @@ module FakeHerdr
     end
 
     def stream_turn(text, session:, claude:)
+      return play_smoke(text, session:, claude:) if PaneyardSandbox::SmokePlayer.from(text)
+
       mode = text[DIRECTIVE, 1] || @env.fetch("FAKE_AGENT_MODE", "done")
       stream_say("fake agent received a #{text.length}-character prompt; mode #{mode}", claude:)
       stream_say("fake agent read: #{text.lines.map(&:strip).reject(&:empty?).last}", claude:)
@@ -285,6 +288,25 @@ module FakeHerdr
           stream_report("blocked", claude:)
         end
       else stream_say("unknown fake-agent mode #{mode.inspect}; expected one of #{MODES.join(', ')}", claude:)
+      end
+      finish_turn(session, claude:)
+    end
+
+    # script/smoke_jobs's dry mode: the steps a `[smoke-player: ...]`
+    # directive lists (PaneyardSandbox::SmokePlayer), in place of a mode.
+    def play_smoke(text, session:, claude:)
+      call = lambda do |tool, **arguments|
+        url, token = mcp_endpoint
+        PaneyardSandbox::McpClient.new(url, token:).call_tool(tool, **arguments)
+      end
+      case PaneyardSandbox::SmokePlayer.from(text).play(call:, say: ->(line) { stream_say(line, claude:) })
+      when :working then sleep
+      when :blocked
+        if claude
+          stream_say("permission_prompt answered: #{mcp_call('permission_prompt', tool_name: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 'smoke').to_json}", claude:)
+        else
+          stream_report("blocked", claude:)
+        end
       end
       finish_turn(session, claude:)
     end

@@ -20,11 +20,15 @@
 #   blocked   stop at a permission prompt and stay there
 #   (none)    nothing: stay idle
 #
+# A `[smoke-player: ...]` directive (script/smoke_jobs's dry mode) runs the
+# steps it lists instead (PaneyardSandbox::SmokePlayer).
+#
 # The MCP URL and bearer come from the --mcp-config file Paneyard launched it
 # with, as for the real CLI.
 require "io/console"
 require "json"
 require_relative "../lib/paneyard_sandbox/mcp_client"
+require_relative "../lib/paneyard_sandbox/smoke_player"
 
 class SmokeClaude
   DIRECTIVE = /\[smoke:\s*([a-z]+)\]/
@@ -81,6 +85,13 @@ class SmokeClaude
     say("received a #{text.length}-character prompt")
     # Sustained "working", as SessionLauncher wants to see after its prompt.
     sleep 3
+    if (player = PaneyardSandbox::SmokePlayer.from(text))
+      case player.play(call: ->(tool, **arguments) { mcp(tool, **arguments) }, say: method(:say))
+      when :blocked then return blocked
+      when :working then return
+      end
+      return idle("waiting")
+    end
     case text[DIRECTIVE, 1]
     when "idle" then call("report_idle", outcome: "done", summary: "Smoke stand-in in #{Dir.pwd}: idle.")
     when "finish" then call("job_finished", outcome: "done", summary: "Smoke stand-in in #{Dir.pwd}: finished.")
@@ -90,12 +101,15 @@ class SmokeClaude
   end
 
   def call(tool, **arguments)
-    config = JSON.parse(File.read(@argv[@argv.index("--mcp-config") + 1])).dig("mcpServers", "paneyard")
-    token = config.dig("headers", "Authorization").to_s.delete_prefix("Bearer ")
-    result = PaneyardSandbox::McpClient.new(config.fetch("url"), token:).call_tool(tool, **arguments)
-    say("#{tool}: #{JSON.generate(result)[0, 200]}")
+    say("#{tool}: #{JSON.generate(mcp(tool, **arguments))[0, 200]}")
   rescue StandardError => error
     say("#{tool} failed: #{error.class}: #{error.message}")
+  end
+
+  def mcp(tool, **arguments)
+    config = JSON.parse(File.read(@argv[@argv.index("--mcp-config") + 1])).dig("mcpServers", "paneyard")
+    token = config.dig("headers", "Authorization").to_s.delete_prefix("Bearer ")
+    PaneyardSandbox::McpClient.new(config.fetch("url"), token:).call_tool(tool, **arguments)
   end
 
   def blocked

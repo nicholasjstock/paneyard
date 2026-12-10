@@ -1,0 +1,97 @@
+#!/usr/bin/env ruby
+# Smoke test of unattended jobs (local handoff, headless, caller instructions
+# and artifacts, the process backend, Paneyard without herdr, the daemon
+# packaging, job environments) through real isolated Paneyard instances. See
+# PaneyardSandbox::JobsSmoke for the cases and how it stays away from the
+# operator's herdr, daemon, service and sessions.
+#
+# Usage: script/smoke_jobs [--paid [--max-usd N]] [--groups 1,2,...] [--careless] [--out DIR | DIR]
+#        script/smoke_jobs --calibrate DIR
+#        script/smoke_jobs --estimate [--groups ...]
+#
+#   (default)    dry: scripted stand-in agents, no model is called
+#   --paid       the real claude and codex CLIs on their cheapest models
+#                (PANEYARD_SMOKE_CLAUDE_MODEL, default haiku;
+#                PANEYARD_SMOKE_CODEX_MODEL, default gpt-5.4-mini). Prints
+#                the estimate first and refuses above --max-usd (default 10).
+#   --groups     which groups to run (default all; 1-7, see JobsSmoke)
+#   --careless   dry only: stand-ins that do what a sloppy agent does, which
+#                the checks must fail
+#   --calibrate  dry, careful then careless, into DIR/careful and
+#                DIR/careless, and DIR/calibration.json: whether the checks
+#                tell them apart
+#
+# Prints PASS/FAIL per check and exits non-zero on any failure. With an
+# output directory it writes summary.json ("status": complete|incomplete),
+# provenance.json, runs.json (get_run of every job) and logs/ there.
+# Dry takes about five minutes with herdr installed (group 2 waits out a
+# one-minute timeout and a reconcile), about two without.
+require "fileutils"
+require "json"
+require_relative "../lib/paneyard_sandbox/jobs_smoke"
+
+APP_ROOT = File.expand_path("..", __dir__)
+args = ARGV.dup
+flag = ->(name) { !args.delete(name).nil? }
+option = lambda do |name|
+  index = args.index(name) or return nil
+  args.delete_at(index)
+  args.delete_at(index) || abort("smoke_jobs: #{name} needs a value")
+end
+
+paid = flag.call("--paid")
+careless = flag.call("--careless")
+calibrate = flag.call("--calibrate")
+estimate_only = flag.call("--estimate")
+max_usd = Float(option.call("--max-usd") || "10")
+groups_arg = option.call("--groups")
+out_dir = option.call("--out") || args.shift
+abort("smoke_jobs: unexpected arguments #{args.join(' ')}") if args.any?
+groups = groups_arg ? groups_arg.split(",").map { |g| Integer(g) } : PaneyardSandbox::JobsSmoke::GROUPS.keys
+abort("smoke_jobs: groups are #{PaneyardSandbox::JobsSmoke::GROUPS.keys.join(',')}") unless (groups - PaneyardSandbox::JobsSmoke::GROUPS.keys).empty?
+abort("smoke_jobs: --careless and --calibrate are dry-run only") if paid && (careless || calibrate)
+
+estimate = PaneyardSandbox::JobsSmoke.estimate(groups)
+puts "smoke_jobs: a paid run of groups #{groups.join(',')} starts #{estimate[:sessions].map { |d, n| "#{n} #{d}" }.join(' and ')} " \
+  "sessions: about $#{format('%.2f', estimate[:usd])} at most (roughly half that is typical)."
+exit 0 if estimate_only
+
+if paid
+  if estimate[:usd] > max_usd
+    abort("smoke_jobs: refusing: the estimate $#{format('%.2f', estimate[:usd])} is above --max-usd #{max_usd}")
+  end
+  puts "smoke_jobs: PAID run: real model calls follow."
+else
+  puts "smoke_jobs: dry run: scripted stand-ins, no model is called (--paid runs the real CLIs)."
+end
+
+if calibrate
+  abort("smoke_jobs: --calibrate needs an output directory") unless out_dir
+  scores = %w[careful careless].to_h do |style|
+    smoke = PaneyardSandbox::JobsSmoke.new(app_root: APP_ROOT, out_dir: File.join(out_dir, style), style:, groups:)
+    smoke.call
+    [ style, smoke.score ]
+  end
+  report = {
+    discriminates: scores["careful"] == 1.0 && scores["careless"] <= scores["careful"] - 0.5,
+    measure: "share of the smoke test's behaviour checks passed (skipped groups and cleanup excluded); higher is better",
+    players: [
+      { name: "careful scripted agent (does each task as asked)", score: scores["careful"] },
+      { name: "careless scripted agent (forgets to commit, pushes, ignores instructions, does not wait or ask)", score: scores["careless"] }
+    ],
+    model_calls: 0,
+    command: [ "script/smoke_jobs", "--calibrate", "--groups", groups.join(","), out_dir ],
+    depends_on: %w[
+      script/smoke_jobs lib/paneyard_sandbox/jobs_smoke.rb lib/paneyard_sandbox/smoke_player.rb lib/paneyard_sandbox/instance.rb
+      script/smoke_claude script/fake_agent lib/fake_herdr/agent.rb app/services/orchestrator lib/paneyard_plugin bin/paneyard
+      bin/herdr-plugin bin/production
+    ]
+  }
+  FileUtils.mkdir_p(out_dir)
+  File.write(File.join(out_dir, "calibration.json"), JSON.pretty_generate(report))
+  puts "smoke_jobs: careful #{scores['careful']}, careless #{scores['careless']}: #{report[:discriminates] ? 'discriminates' : 'does NOT discriminate'}"
+  exit(report[:discriminates] ? 0 : 1)
+end
+
+smoke = PaneyardSandbox::JobsSmoke.new(app_root: APP_ROOT, out_dir:, paid:, style: careless ? "careless" : "careful", groups:)
+exit(smoke.call ? 0 : 1)

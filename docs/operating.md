@@ -310,3 +310,35 @@ bin/sandbox verify [--keep]                     # boot a fresh instance and driv
 It runs real Puma and Solid Queue with the real recurring schedule on a free `127.0.0.1` port, with its own SQLite files, pid and log under `tmp/sandbox/`, beside a **fake herdr** whose "agents" are scripted processes that never call a model. Put a `[fake-agent: done|blocked|failed|dirty|crash|manual|working]` directive in a task to choose what the fake agent does (default `done`). While `PANEYARD_SANDBOX=1`, `Orchestrator::Sandbox` refuses your real herdr socket and any repository or process outside the sandbox. Its scratch repository has a second branch, `feature/sandbox`, to queue a run from something other than `main`. It never touches `storage/production*.sqlite3`, `tmp/pids/production.pid` or the production port.
 
 - `--real-herdr` opens the sandbox's runs in your own herdr (workspaces labelled `[sandbox] ...`) running the real agent CLI, which **spends real model usage**, on throwaway tasks in the scratch repository.
+
+## Smoke-testing unattended jobs: `script/smoke_jobs`
+
+`script/smoke_jobs` checks what [unattended jobs](./unattended-jobs.md) and the [process backend](./process-backend.md) do, end to end, through isolated instances of this checkout. Each case queues a short job with a tiny task (append one line to `NOTES.md`, write `env` to a file) and checks the result from outside: `get_run`, the branch and its origin, the saved prompt and artifacts, herdr's own session list, notifications, and the daemon's files and processes.
+
+| Group | What it checks |
+|---|---|
+| 1 local_handoff | A `local_handoff` job commits, ends itself with `job_finished`, frees its slot (a job queued behind it starts), and nothing is pushed or merged. The same task under the default policy is refused until pushed and stays open. |
+| 2 headless | A headless job in its own named herdr session; two jobs sharing one `herdrSession`, where one ending closes only its workspace; `timeoutMinutes 1`; one notice to your herdr for a blocked job. Needs the `herdr` binary, and is skipped (and the run marked incomplete) without it. |
+| 3 instructions | Caller `instructions` reach the prompt file, declared `artifacts` are saved, and `successors: 1` with two `job_finished` calls queues exactly one follow-up, from the candidate commit. |
+| 4 process | `claude -p` and `codex exec` jobs complete with no herdr involved; herdr-only options on a process-backend job are refused. |
+| 5 without herdr | With no herdr binary or socket, `get_settings` says the default is process and why, `open_lobby` and layouts refuse, and a job naming no backend completes on process. With herdr, the default stays herdr. |
+| 6 daemon | `paneyard service install` writes the user unit; the unit's own `ExecStart` starts Paneyard with no herdr; `paneyard setup` finds it; a job completes; `ExecStop` and `service uninstall` leave nothing running or installed. |
+| 7 environment | A process-backend and a headless job's environment has none of Paneyard's own variables (Bundler, Ruby, Rails, `PANEYARD_*`, the daemon's). |
+
+```sh
+script/smoke_jobs [DIR]                        # dry: scripted stand-in agents, no model (about 5 minutes)
+script/smoke_jobs --groups 1,3 [DIR]           # some groups only
+script/smoke_jobs --estimate                   # what a paid run would cost
+script/smoke_jobs --paid [--max-usd 10] [DIR]  # the real claude and codex CLIs: spends money
+script/smoke_jobs --calibrate DIR              # dry, careful vs careless stand-ins: can the checks fail?
+```
+
+It prints PASS or FAIL for each check and exits non-zero on any failure. With an output directory it also writes `summary.json` (`status` `complete` or `incomplete`, each check with its evidence), `provenance.json`, `runs.json` (`get_run` of every job) and `logs/` (instance and daemon logs, process sessions' streams).
+
+**Dry**, the default, puts stand-ins on the instances' `PATH` as `claude` and `codex`. They are `script/smoke_claude` in a herdr pane and `script/fake_agent` as `claude -p` or `codex exec`, and they follow the steps the smoke test appends to each task (`PaneyardSandbox::SmokePlayer`). `--careless` swaps those steps for what a sloppy agent does: forgets to commit, pushes, ignores instructions, does not wait or ask. The checks must fail it, and `--calibrate` runs both and writes `calibration.json`.
+
+**Paid** (`--paid`) gives the real CLIs the same task text, without the steps. It uses claude's `haiku` and codex's `gpt-5.4-mini` (`PANEYARD_SMOKE_CLAUDE_MODEL`, `PANEYARD_SMOKE_CODEX_MODEL`) and runs 15 claude sessions and 1 codex session. It prints its estimate first (about $4.75 at most, roughly half that typical) and refuses to start above `--max-usd` (default 10). Without `--paid` nothing calls a model.
+
+Isolation: everything lives in one scratch directory, removed at the end, pass or fail. Every XDG directory points there, so herdr's sessions, config and worktrees, the instances' databases and runtime files, and the daemon's state and service unit are all scratch. `systemctl` is a recorder, so your user systemd manager never loads the unit; the smoke test runs the unit's `ExecStart` and `ExecStop` itself, with the unit's environment. Notifications go to a recorder, never to your herdr. Dry mode's `HOME` is scratch too. Paid mode keeps your `HOME` (and any `CLAUDE_CONFIG_DIR`/`CODEX_HOME`) so the CLIs are logged in. As a result, the scratch worktrees are marked trusted in claude's config, and the sessions use your claude and codex settings.
+
+It is also the Lab experiment `local-handoff-self-finish` in `lab.toml`.
