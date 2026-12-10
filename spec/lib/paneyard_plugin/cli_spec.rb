@@ -837,12 +837,18 @@ RSpec.describe PaneyardPlugin::Cli do
       expect(out.string).to include("Projects directory (Enter for /srv/src)", "Kept /srv/src.")
     end
 
-    it "changes nothing when the operator declines" do
+    it "shows what it would change, and changes nothing when the operator declines" do
+      commands = []
       run_cli("setup-ui", input: "\nn\n\n") do |cli|
         allow(cli).to receive(:executable?).and_return(true)
-        expect(cli).not_to receive(:run_command)
+        allow(cli).to receive(:run_command) do |*argv|
+          commands << argv
+          { success: false, output: "", error: "not found" }
+        end
       end
 
+      expect(commands.map { |argv| argv[1, 2] }.uniq).to eq([ %w[mcp get] ])
+      expect(out.string).to include("Claude Code detected: will add \"paneyard\" (user scope) → #{url}")
       expect(out.string).to include("No configuration changed.", "Manual setup:", "claude mcp add", "codex mcp add",
         "skills/paneyard ~/.claude/skills/paneyard")
     end
@@ -915,6 +921,151 @@ RSpec.describe PaneyardPlugin::Cli do
 
       expect(status).to eq(0)
       expect(out.string).to include("No supported agent CLIs", "Manual setup:")
+    end
+  end
+
+  # `paneyard setup`: the same as the popup, from a shell with no herdr.
+  # The claude and codex CLIs are stubbed (run_command): never the real ones.
+  describe "setup" do
+    let(:url) { "http://127.0.0.1:7999/mcp/admin" }
+    let(:commands) { [] }
+
+    def setup(*args, entries: {}, input: "", fail_add: [])
+      run_cli_argv([ "setup", *args ], input:) do |cli|
+        allow(cli).to receive(:executable?).and_return(true)
+        allow(cli).to receive(:run_command) do |*argv|
+          commands << argv
+          existing = entries[argv.first]
+          if argv[1, 2] == %w[mcp get]
+            next { success: false, output: "", error: "No MCP server named paneyard" } unless existing
+            next { success: true, output: JSON.generate("transport" => { "url" => existing }), error: "" } if argv.first == "codex"
+
+            { success: true, output: "paneyard:\n  Scope: User config (available in all your projects)\n  Type: http\n  URL: #{existing}\n", error: "" }
+          elsif argv[1, 2] == %w[mcp add] && fail_add.include?(argv.first)
+            { success: false, output: "", error: "write failed" }
+          else
+            { success: true, output: "", error: "" }
+          end
+        end
+      end
+    end
+
+    def run_cli_argv(argv, input: "")
+      env = { "HERDR_PLUGIN_STATE_DIR" => state, "HERDR_PLUGIN_CONFIG_DIR" => state, "PATH" => ENV["PATH"] }
+      cli = described_class.new(env:, out:, input: StringIO.new(input))
+      allow(cli).to receive(:herdr)
+      yield cli
+      cli.call(argv)
+    end
+
+    def changes = commands.reject { |argv| argv[1, 2] == %w[mcp get] }
+
+    it "with --yes, registers /mcp/admin at user scope with both CLIs without asking" do
+      expect(setup("--yes")).to eq(0)
+
+      expect(changes).to eq([
+        [ "claude", "mcp", "add", "--transport", "http", "-s", "user", "paneyard", url ],
+        [ "codex", "mcp", "add", "paneyard", "--url", url ]
+      ])
+      expect(out.string).not_to include("[Y/n]", "Projects directory")
+      expect(out.string).to include("will add \"paneyard\"", "Paneyard MCP configured for Claude Code", "Paneyard MCP configured for Codex")
+    end
+
+    it "recognises up-to-date entries and changes nothing" do
+      expect(setup("--yes", entries: { "claude" => url, "codex" => url })).to eq(0)
+
+      expect(changes).to be_empty
+      expect(out.string).to include("already configured for Claude Code", "already configured for Codex", "Nothing to change.")
+    end
+
+    it "updates a stale URL, saying from what to what" do
+      old = "http://127.0.0.1:7001/mcp/admin"
+      expect(setup("--yes", entries: { "claude" => old, "codex" => old })).to eq(0)
+
+      expect(changes).to eq([
+        %w[claude mcp remove -s user paneyard], [ "claude", "mcp", "add", "--transport", "http", "-s", "user", "paneyard", url ],
+        %w[codex mcp remove paneyard], [ "codex", "mcp", "add", "paneyard", "--url", url ]
+      ])
+      expect(out.string).to include("will update \"paneyard\" from #{old} → #{url}")
+    end
+
+    it "asks without --yes, and a refusal changes nothing" do
+      expect(setup(input: "\nn\n")).to eq(0)
+
+      expect(changes).to be_empty
+      expect(out.string).to include("Projects directory", "Configure Paneyard MCP integrations? [Y/n]", "No configuration changed.")
+    end
+
+    it "exits non-zero when a client could not be configured" do
+      expect(setup("--yes", fail_add: [ "codex" ])).to eq(1)
+      expect(out.string).to include("Paneyard MCP configured for Claude Code", "Could not configure Codex: write failed")
+    end
+
+    it "refuses an unknown option" do
+      expect(setup("--force")).to eq(1)
+      expect(commands).to be_empty
+    end
+  end
+
+  # `paneyard service install|uninstall`, with a throwaway HOME: systemctl and
+  # launchctl are stubbed (run_command), so nothing is installed or enabled.
+  describe "service" do
+    let(:home) { Dir.mktmpdir("paneyard-service-home") }
+    let(:commands) { [] }
+
+    after { FileUtils.rm_rf(home) }
+
+    def service(action, platform:, succeed: true)
+      env = { "HERDR_PLUGIN_STATE_DIR" => state, "HERDR_PLUGIN_CONFIG_DIR" => state, "HOME" => home, "PATH" => "/opt/tools/bin:/usr/bin" }
+      cli = described_class.new(env:, out:)
+      allow(cli).to receive(:herdr)
+      allow(PaneyardPlugin::ServiceUnit).to receive(:new).and_wrap_original { |original, **options| original.call(**options, platform:) }
+      allow(cli).to receive(:run_command) do |*argv|
+        commands << argv
+        { success: succeed, output: "", error: succeed ? "" : "Failed to connect to bus" }
+      end
+      allow(daemon).to receive(:stop).and_return(true)
+      cli.call([ "service", action ])
+    end
+
+    it "writes and enables a systemd user unit that runs `paneyard start`, and removes it again" do
+      unit = File.join(home, ".config/systemd/user/paneyard.service")
+      expect(service("install", platform: "x86_64-linux")).to eq(0)
+
+      content = File.read(unit)
+      paneyard = File.join(PaneyardPlugin::APP_ROOT, "bin", "paneyard")
+      expect(content).to include("ExecStart=\"#{paneyard}\" start", "ExecStop=\"#{paneyard}\" stop", "Type=oneshot",
+        "RemainAfterExit=yes", "KillMode=process", "Environment=\"PATH=/opt/tools/bin:/usr/bin\"", "WantedBy=default.target")
+      expect(commands).to eq([ %w[systemctl --user daemon-reload], %w[systemctl --user enable --now paneyard.service] ])
+
+      commands.clear
+      expect(service("uninstall", platform: "x86_64-linux")).to eq(0)
+      expect(File.exist?(unit)).to be(false)
+      expect(commands).to eq([ %w[systemctl --user disable --now paneyard.service], %w[systemctl --user daemon-reload] ])
+      expect(daemon).to have_received(:stop)
+    end
+
+    it "writes and bootstraps a launchd agent on macOS" do
+      plist = File.join(home, "Library/LaunchAgents/dev.paneyard.plist")
+      expect(service("install", platform: "arm64-darwin24")).to eq(0)
+
+      content = File.read(plist)
+      expect(content).to include("<string>#{File.join(PaneyardPlugin::APP_ROOT, 'bin', 'paneyard')}</string>", "<string>start</string>",
+        "<key>RunAtLoad</key><true/>", "<key>AbandonProcessGroup</key><true/>", "<key>PATH</key><string>/opt/tools/bin:/usr/bin</string>")
+      expect(commands).to eq([ [ "launchctl", "bootstrap", "gui/#{Process.uid}", plist ] ])
+      if system("plutil", "-help", out: File::NULL, err: File::NULL)
+        expect(system("plutil", "-lint", plist, out: File::NULL)).to be(true)
+      end
+    end
+
+    it "fails, saying why, when the unit cannot be enabled" do
+      expect(service("install", platform: "x86_64-linux", succeed: false)).to eq(1)
+    end
+
+    it "says so when there is nothing to uninstall" do
+      expect(service("uninstall", platform: "x86_64-linux")).to eq(0)
+      expect(out.string).to include("No login service is installed")
+      expect(commands).to be_empty
     end
   end
 

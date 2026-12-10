@@ -5,9 +5,14 @@ module PaneyardPlugin
   # logs, the generated secret, the port) lives in HERDR_PLUGIN_STATE_DIR and
   # the operator's settings in HERDR_PLUGIN_CONFIG_DIR/.env.
   #
-  # Outside herdr (bin/herdr-plugin run from a shell) the same directories
-  # are worked out the way herdr lays them out, so `bin/herdr-plugin status`
-  # finds the daemon an action started.
+  # Outside herdr (no HERDR_PLUGIN_* in the environment: `paneyard` run from
+  # a shell, the service unit) Paneyard has XDG directories of its own,
+  # ~/.local/state/paneyard and ~/.config/paneyard -- unless they hold no
+  # instance yet and herdr's layout for the plugin does (a url file or a
+  # database: an install that started as a herdr plugin), when those are
+  # used, so `paneyard status` finds the daemon an action started and keeps
+  # its data. bin/herdr-plugin works the config directory out the same way
+  # (`bin/herdr-plugin config-dir`).
   class Paths
     attr_reader :plugin_id, :app_root, :state_dir, :config_dir
 
@@ -17,8 +22,22 @@ module PaneyardPlugin
       home = present(env["HOME"]) || Dir.home
       state_home = present(env["XDG_STATE_HOME"]) || File.join(home, ".local", "state")
       config_home = present(env["XDG_CONFIG_HOME"]) || File.join(home, ".config")
-      @state_dir = File.expand_path(present(env["HERDR_PLUGIN_STATE_DIR"]) || File.join(state_home, "herdr", "plugins", plugin_id))
-      @config_dir = File.expand_path(present(env["HERDR_PLUGIN_CONFIG_DIR"]) || File.join(config_home, "herdr", "plugins", "config", plugin_id))
+      herdr_state = File.join(state_home, "herdr", "plugins", plugin_id)
+      herdr_config = File.join(config_home, "herdr", "plugins", "config", plugin_id)
+      own_state = File.join(state_home, plugin_id)
+      if herdr_plugin?(env) || (!self.class.holds_instance?(own_state) && self.class.holds_instance?(herdr_state))
+        default_state, default_config = herdr_state, herdr_config
+      else
+        default_state, default_config = own_state, File.join(config_home, plugin_id)
+      end
+      @state_dir = File.expand_path(present(env["HERDR_PLUGIN_STATE_DIR"]) || default_state)
+      @config_dir = File.expand_path(present(env["HERDR_PLUGIN_CONFIG_DIR"]) || default_config)
+    end
+
+    # Whether a state directory has been an instance's: it has the url file
+    # a daemon writes when it starts, or a database.
+    def self.holds_instance?(state_dir)
+      File.file?(File.join(state_dir, "url")) || !Dir.glob(File.join(state_dir, "storage", "*.sqlite3")).empty?
     end
 
     def env_file = File.join(config_dir, ".env")
@@ -41,6 +60,10 @@ module PaneyardPlugin
     def runner = RunnerPaths.new(self)
 
     private
+
+    def herdr_plugin?(env)
+      env.any? { |key, value| key.start_with?("HERDR_PLUGIN_") && present(value) }
+    end
 
     def present(value)
       value.nil? || value.strip.empty? ? nil : value

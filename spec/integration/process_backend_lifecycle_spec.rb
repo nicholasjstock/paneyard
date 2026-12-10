@@ -231,6 +231,19 @@ RSpec.describe "a process-backend run's lifecycle", type: :request do
       expect(queued(backend: "process").backend).to eq("process")
     end
 
+    # spec_helper's HERDR_SOCKET_PATH names no socket: this machine has no
+    # herdr answering, as on an install without herdr.
+    it "defaults to process where herdr does not answer, which every explicit choice still overrides", :herdr_presence do
+      expect(queued.backend).to eq("process")
+      expect(queued.job_config).to include("backend" => "process")
+      expect(mcp_call("/mcp/admin", "get_settings")).to include("effectiveDefaultBackend" => "process", "defaultBackendSource" => "machine",
+        "defaultBackendReason" => a_string_including("herdr"))
+
+      expect(queued(backend: "herdr").backend).to eq("herdr")
+      workspace.update!(default_backend: "herdr")
+      expect(queued.backend).to eq("herdr")
+    end
+
     it "keeps headless herdr jobs on herdr whatever the default, and refuses process with them" do
       Setting["default_backend"] = "process"
       expect(queued(mode: "headless").backend).to eq("herdr")

@@ -9,7 +9,9 @@ module McpTools
       "checkout of (projectsDirSource says where it comes from: env, PANEYARD_PROJECTS_DIR in the plugin's .env, " \
       "which update_settings cannot change; setting, saved by update_settings; or default, ~/Source); and " \
       "defaultGithubOwner, the GitHub user or organization create_workspace uses when given no owner (null: the " \
-      "logged-in gh user); defaultBackend, the session backend for jobs that name none (null: herdr), and " \
+      "logged-in gh user); defaultBackend, the session backend setting for jobs that name none (null: the machine's default), " \
+      "effectiveDefaultBackend, the backend such a job gets on the local runner, with defaultBackendSource (setting, or " \
+      "machine: herdr where herdr answers, process where it is not installed or not running) and defaultBackendReason; and " \
       "workspaceBackends, the workspaces whose own default overrides it. A remote runner's projects directory is its " \
       "own (list_runners). update_settings changes them."
     input_schema(properties: {}, required: [])
@@ -20,7 +22,9 @@ module McpTools
 
     def self.present
       local = RegisteredRunner.local
+      backend = Orchestrator::SessionBackend.instance_default(local)
       { projects_dir: local.clone_projects_dir, projects_dir_source: local.projects_dir_source, **Setting.to_h.symbolize_keys,
+        effective_default_backend: backend[:backend], default_backend_source: backend[:source], default_backend_reason: backend[:reason],
         workspace_backends: Workspace.where.not(default_backend: nil).order(:name).pluck(:name, :default_backend)
           .map { |name, backend| { workspace: name, backend: } } }
     end

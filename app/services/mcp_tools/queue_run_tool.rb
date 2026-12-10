@@ -45,7 +45,7 @@ module McpTools
         artifacts: { type: "array", items: { type: "string" }, description: "local_handoff: worktree-relative paths or globs saved as the run's artifacts when it finishes (ignored by git or not)." },
         successors: { type: "integer", description: "local_handoff: how many follow-up jobs the session may queue in a chain through job_finished (default 0)." },
         timeoutMinutes: { type: "integer", description: "End the session as failed if it still holds its slot this long after starting (headless default 240)." },
-        backend: { type: "string", enum: Orchestrator::SessionBackend::BACKENDS, description: "herdr: an interactive agent in a herdr pane. process: a headless CLI process (claude -p / codex exec) with no herdr; get_run shows its transcript tail and cost, and `paneyard attach` takes it over. Default: the workspace's default, else the instance's, else herdr." },
+        backend: { type: "string", enum: Orchestrator::SessionBackend::BACKENDS, description: "herdr: an interactive agent in a herdr pane. process: a headless CLI process (claude -p / codex exec) with no herdr; get_run shows its transcript tail and cost, and `paneyard attach` takes it over. Default: the workspace's default, else the instance's, else herdr where the runner's herdr answers and process where it does not." },
         herdrSession: { type: "string", description: "headless only: a named herdr session shared with other headless jobs (lowercase letters, digits and hyphens; not \"default\", not starting \"pyd-\"), each job a workspace of its own in it. Started if need be and never stopped by Paneyard. Default: a session of the job's own." }
       },
       required: %w[task]
@@ -56,12 +56,13 @@ module McpTools
       raise ArgumentError, "task is required" if task.blank?
 
       target = WorkspaceResolution.resolve!(server_context:, workspace:, explicit: true)
+      machine = Orchestrator::RunRunner.choose!(target, runner, caller_run: WorkspaceResolution.caller_run(server_context))
       configuration = Orchestrator::JobConfig.build!(
         instructions:, finish_policy: finishPolicy, mode:, artifacts:, successors:, timeout_minutes: timeoutMinutes,
-        herdr_session: herdrSession, backend: Orchestrator::SessionBackend.resolve(herdr_only?(mode, herdrSession) ? backend.presence || "herdr" : backend, workspace: target),
+        herdr_session: herdrSession,
+        backend: Orchestrator::SessionBackend.resolve(herdr_only?(mode, herdrSession) ? backend.presence || "herdr" : backend, workspace: target, runner: machine),
         from_run: WorkspaceResolution.caller_run(server_context).present?
       )
-      machine = Orchestrator::RunRunner.choose!(target, runner, caller_run: WorkspaceResolution.caller_run(server_context))
       base_branch = Orchestrator::RunBaseBranch.for(target, baseBranch)
       problem = Orchestrator::RunBaseBranch.problem(target, base_branch, runner: machine)
       return ToolResponse.error(problem, code: "base_branch_invalid") if problem

@@ -37,8 +37,11 @@ module Orchestrator
         # could not; "herdr_sessions" is headless runs (HerdrSessions),
         # "shared_herdr_sessions" headless runs sharing one named session,
         # "process_backend" sessions without herdr (Runner::Process).
+        # herdr: whether this machine's herdr answers (HerdrPresence), which
+        # decides the default backend here (Orchestrator::SessionBackend).
         { "hostname" => Socket.gethostname, "runtime_root" => runtime_root,
-          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend] }
+          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend],
+          "herdr" => HerdrPresence.status }
       end
 
       # --- Worktrees --------------------------------------------------------
