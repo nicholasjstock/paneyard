@@ -460,13 +460,14 @@ module Orchestrator
       end
 
       # The operator's own environment, without Paneyard's (HerdrSessions
-      # .session_env, as a headless herdr session gets), and with the PATH
-      # their shell has (ShellPath): a herdr pane starts in that shell, but
-      # the CLI here is started directly, and the daemon's own PATH need not
-      # hold it. The fake agent keeps its conversations beside the sessions.
+      # .session_env, as a headless herdr session gets), and with what their
+      # shell adds to it (ShellEnvironment): a herdr pane starts in that
+      # shell, but the CLI here is started directly, and what the daemon was
+      # started with need not have it on PATH or say where it keeps its
+      # sign-in. The fake agent keeps its conversations beside the sessions.
       def environment(runtime_root)
         env = HerdrSessions.session_env
-        env["PATH"] = ShellPath.for(env) unless configured_agent
+        env = ShellEnvironment.for(env) unless configured_agent
         env["FAKE_AGENT_CONVERSATIONS_DIR"] ||= ENV["FAKE_AGENT_CONVERSATIONS_DIR"].presence ||
           File.join(runtime_root.to_s, "fake-agent-conversations") if configured_agent
         env["FAKE_AGENT_WORK_SECONDS"] ||= ENV["FAKE_AGENT_WORK_SECONDS"] if ENV["FAKE_AGENT_WORK_SECONDS"]
