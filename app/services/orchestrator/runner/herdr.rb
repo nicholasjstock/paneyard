@@ -283,9 +283,11 @@ module Orchestrator
 
       # Best-effort desktop notification. A failure here must never take down
       # the caller's real work (finishing a run, publishing a PR), so unlike
-      # every other method this one swallows its error.
+      # every other method this one swallows its error. Truthy when herdr
+      # took it, nil when it did not (Runner::Local#notify logs that once).
       def notify(title:, body: nil, sound: "done")
-        request("notification.show", title: Sandbox.label(title), body:, sound:)
+        response = request("notification.show", title: Sandbox.label(title), body:, sound:)
+        response unless response.key?("error")
       rescue Error
         nil
       end

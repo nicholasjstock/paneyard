@@ -17,7 +17,7 @@ A job chooses it; nothing else changes for the jobs that don't.
 | sending input (`agent.prompt`) | the first prompt; `RunSessionRunner.prompt!`; `send_session_message` | a file in the session's `inbox/`, delivered in order by `script/process_session`: to claude's stdin as a stream-json user message (`--input-format stream-json`), or as the next `codex exec ... resume <thread> -` turn. Input sent while the agent works waits, as typed input waits in a TUI. |
 | reading the screen (`pane.read`) | `last_screen`, launch-failure diagnostics, `get_run` | the tail of the transcript, rendered from the stream as plain lines (`Runner::Process.snapshot`); `get_run` shows it as `transcriptTail` while the session is live, and `last_screen` keeps it when the session ends. |
 | layouts (`SessionLayout`: tabs and splits) | extra panes beside the agent (a log tail, a dev server) | **not offered.** |
-| notify (`notification.show`) | desktop notifications on report and finish | unchanged: still sent to herdr, best effort. With no herdr running, there is no notification (the report is still recorded). |
+| notify (`notification.show`) | desktop notifications on report and finish | unchanged: still sent to herdr, best effort. With no herdr running, there is no notification (the report is still recorded), and the miss is logged once (see "Without herdr"). |
 
 Not offered, and why:
 
@@ -152,6 +152,64 @@ it. A process-backend job is unattended, so it gets the headless timeout
 refused, and a job asking for them without naming a backend stays on herdr
 whatever the defaults say. A remote runner must report the `process_backend`
 capability in `ping`.
+
+## Without herdr
+
+A machine with no herdr (not installed, or not running) can still run jobs on
+this backend, and an MCP client there never gets a herdr socket error from
+Paneyard's tools: what needs herdr says so and says what to do instead.
+
+**Telling.** The runner answers `herdr_status` (a ping of its herdr, two
+seconds at most); `Orchestrator::HerdrAvailability` asks it each time, never
+caching, since herdr can be started at any moment. `get_settings` shows this
+machine's as `herdr: {available, reason}`, and `list_runners` one
+`{runner, available, reason}` per runner in `herdr` (`available: null` when
+the runner did not answer or predates `herdr_status`: unknown, and nothing is
+refused on an unknown).
+
+**Refused when herdr is absent** (error code `herdr_unavailable`; the message
+is "<feature> needs herdr, and herdr is not reachable on <this machine |
+runner X> (<reason>). <what to do instead>", always ending with what works
+without herdr: `backend process`, `get_run`'s `transcriptTail`,
+`send_session_message`, `paneyard attach`):
+
+- `open_lobby`: a lobby is a herdr workspace on the local checkout.
+- `update_workspace_layout`: a layout is panes in a herdr workspace; nothing
+  is saved.
+- `queue_run` of a job whose backend resolves to herdr, on a runner whose
+  herdr is absent -- an ordinary job, `mode: headless` or `herdrSession`.
+  Without the check it would be queued and fail at launch with a socket
+  error. Nothing is queued; `backend: process` (or `defaultBackend: process`)
+  is the way.
+
+**Refused for a process-backend run**, worded "<feature> needs herdr, and run
+X uses the process backend, which has no herdr. <instead>": `move_run`
+(`not_movable`), and `queue_run`'s `mode: headless`/`herdrSession` with
+`backend: process` (`job_config_invalid`, "... need herdr, and a
+process-backend job has none"). `take_over_session` refuses the other way
+round: a herdr session is attached with herdr. A layout is a workspace's, not
+a run's: saving one for a workspace whose jobs default to the process backend
+is allowed (herdr jobs queued there still use it), and the answer carries a
+`note` saying it applies only to jobs queued with backend herdr.
+
+**Not refused**, because they already handle a missing herdr: `send_session_message`
+on a herdr run says herdr did not answer and nothing was sent;
+`close_session` closes the session and treats closing its herdr workspace as
+best effort; `get_run`, `list_runs`, `report_idle` and `job_finished` make no
+herdr call that can fail them.
+
+**Notifications.** `Runner::Local#notify` is best effort as before; with no
+herdr there is no notification and the report is recorded as usual. The
+first miss is logged once at info level; later ones are silent until a
+notification gets through again.
+
+**tools/list stays the same with or without herdr.** Dropping the herdr-only
+tools when herdr is absent was considered and not done: herdr can come and go
+while an MCP client is connected (both transports are stateless, and clients
+cache the list), so a list that changed would leave clients calling tools
+that are not there, or never seeing ones that came back; and the herdr plugin
+calls `open_lobby` and `update_workspace_layout` by name. A refusal that names
+the reason and the alternative tells the client more than a missing tool.
 
 ## Taking a session over: `paneyard attach <run>`
 

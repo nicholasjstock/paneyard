@@ -17,17 +17,25 @@ module McpTools
 
     def self.call(workspace:, layout:, server_context:)
       target = Workspace.find_by!(name: workspace)
+      refusal = Orchestrator::HerdrAvailability.refusal("A layout",
+        instead: "A layout is panes in a run's herdr workspace; nothing was saved. Start herdr first, or leave the " \
+          "layout as it is: a process-backend job has no panes. #{Orchestrator::HerdrAvailability::WITHOUT_HERDR}")
+      return ToolResponse.error(refusal, code: "herdr_unavailable") if refusal
+
       target.layout = layout
       unless target.save
         problems = target.errors.full_messages_for(:layout)
         return ToolResponse.error("Layout was not saved.", code: "workspace_layout_invalid", problems:)
       end
 
-      ToolResponse.structured(
-        workspace: target.name,
-        layout_yaml: target.layout,
-        using_default: target.layout.nil?
-      )
+      response = { workspace: target.name, layout_yaml: target.layout, using_default: target.layout.nil? }
+      # A process-backend job has no panes, so its workspace's layout applies
+      # only to the jobs it queues with backend herdr.
+      if Orchestrator::SessionBackend.resolve(nil, workspace: target) == "process"
+        response[:note] = "This workspace's jobs use the process backend by default, which has no panes: the layout " \
+          "applies only to jobs queued with backend herdr."
+      end
+      ToolResponse.structured(response)
     rescue ActiveRecord::RecordNotFound
       ToolResponse.error("No workspace named #{workspace.inspect}.", code: "workspace_not_found")
     end

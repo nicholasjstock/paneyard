@@ -11,11 +11,13 @@ module McpTools
       "defaultGithubOwner, the GitHub user or organization create_workspace uses when given no owner (null: the " \
       "logged-in gh user); defaultBackend, the session backend for jobs that name none (null: herdr), and " \
       "workspaceBackends, the workspaces whose own default overrides it. A remote runner's projects directory is its " \
-      "own (list_runners). update_settings changes them."
+      "own (list_runners). update_settings changes them. herdr says whether this machine's herdr answers " \
+      "({available, reason}): without it, lobbies, layouts, headless jobs and herdr-backend jobs are refused, and a " \
+      "job needs backend process."
     input_schema(properties: {}, required: [])
 
     def self.call(server_context:)
-      ToolResponse.structured(present)
+      ToolResponse.structured(present.merge(herdr: Orchestrator::HerdrAvailability.for(RegisteredRunner.local)))
     end
 
     def self.present

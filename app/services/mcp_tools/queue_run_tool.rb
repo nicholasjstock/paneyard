@@ -56,12 +56,17 @@ module McpTools
       raise ArgumentError, "task is required" if task.blank?
 
       target = WorkspaceResolution.resolve!(server_context:, workspace:, explicit: true)
+      chosen_backend = Orchestrator::SessionBackend.resolve(herdr_only?(mode, herdrSession) ? backend.presence || "herdr" : backend, workspace: target)
       configuration = Orchestrator::JobConfig.build!(
         instructions:, finish_policy: finishPolicy, mode:, artifacts:, successors:, timeout_minutes: timeoutMinutes,
-        herdr_session: herdrSession, backend: Orchestrator::SessionBackend.resolve(herdr_only?(mode, herdrSession) ? backend.presence || "herdr" : backend, workspace: target),
+        herdr_session: herdrSession, backend: chosen_backend,
         from_run: WorkspaceResolution.caller_run(server_context).present?
       )
       machine = Orchestrator::RunRunner.choose!(target, runner, caller_run: WorkspaceResolution.caller_run(server_context))
+      if chosen_backend == "herdr"
+        refusal = herdr_refusal(machine, mode:, herdr_session: herdrSession)
+        return ToolResponse.error(refusal, code: "herdr_unavailable") if refusal
+      end
       base_branch = Orchestrator::RunBaseBranch.for(target, baseBranch)
       problem = Orchestrator::RunBaseBranch.problem(target, base_branch, runner: machine)
       return ToolResponse.error(problem, code: "base_branch_invalid") if problem
@@ -119,6 +124,19 @@ module McpTools
     # picks up a default of process; only an explicit backend can clash.
     def self.herdr_only?(mode, herdr_session)
       mode.to_s == "headless" || herdr_session.present?
+    end
+
+    # A herdr-backend job on a runner whose herdr is not reachable would only
+    # fail at launch with a herdr socket error: refuse it now, saying what
+    # works instead. Headless and a shared herdr session are herdr's own.
+    def self.herdr_refusal(machine, mode:, herdr_session:)
+      feature = herdr_only?(mode, herdr_session) ? "A headless job (mode headless, herdrSession)" : "A herdr-backend job"
+      instead = if herdr_only?(mode, herdr_session)
+        "Nothing was queued. Start herdr there, or drop mode and herdrSession and queue it with backend process, which is headless already."
+      else
+        "Nothing was queued. Start herdr there, or queue it with backend process."
+      end
+      Orchestrator::HerdrAvailability.refusal(feature, runner: machine, instead: "#{instead} #{Orchestrator::HerdrAvailability::WITHOUT_HERDR}")
     end
 
     # The run's root until its worktree is made: the runner's checkout, or,

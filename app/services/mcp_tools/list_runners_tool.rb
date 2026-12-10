@@ -8,7 +8,8 @@ module McpTools
       "kind (local is this orchestrator's own machine), url, maxConcurrentRuns (its own cap beside the global one; " \
       "null: only the global cap), how many runs hold a slot on it, the workspaces checked out there, projectsDir " \
       "(where it clones a workspace it has no checkout of when a job needs one there; null: it clones none), and " \
-      "whether it is reachable."
+      "whether it is reachable; and herdr, one {runner, available, reason} per runner, whether that runner's herdr answers (" \
+      "available null: unknown). A runner without herdr takes only backend process jobs."
     input_schema(properties: {}, required: [])
 
     def self.call(server_context:)
@@ -17,21 +18,28 @@ module McpTools
       checked_out = WorkspaceCheckout.joins(:workspace).order("workspaces.name").pluck(:runner_id, "workspaces.name")
         .group_by(&:first).transform_values { |rows| rows.map(&:last) }
 
+      herdr = []
+      runners = RegisteredRunner.order(:name).sort_by { |runner| runner == local ? 0 : 1 }.map do |runner|
+        workspaces = checked_out.fetch(runner.id, [])
+        reachable = reachability(runner)
+        # Not asked of a runner that did not answer ping: unknown, at no
+        # second timeout's cost.
+        herdr << { runner: runner.name, **(reachable[:reachable] ? Orchestrator::HerdrAvailability.for(runner) : { available: nil }) }
+        {
+          name: runner.name,
+          kind: runner.kind,
+          url: runner.url,
+          max_concurrent_runs: runner.max_concurrent_runs,
+          projects_dir: runner.clone_projects_dir,
+          in_flight: in_flight.fetch(runner.id, 0),
+          workspaces:,
+          **reachable
+        }
+      end
       ToolResponse.structured(
         capacity: { limit: Orchestrator::RunConcurrency.limit, in_flight: in_flight.values.sum },
-        runners: RegisteredRunner.order(:name).sort_by { |runner| runner == local ? 0 : 1 }.map do |runner|
-          workspaces = checked_out.fetch(runner.id, [])
-          {
-            name: runner.name,
-            kind: runner.kind,
-            url: runner.url,
-            max_concurrent_runs: runner.max_concurrent_runs,
-            projects_dir: runner.clone_projects_dir,
-            in_flight: in_flight.fetch(runner.id, 0),
-            workspaces:,
-            **reachability(runner)
-          }
-        end
+        runners:,
+        herdr:
       )
     end
 

@@ -134,7 +134,10 @@ module Orchestrator
       # import_run opens the moved worktree in the operator's herdr, not a
       # named session; not supported for headless runs yet.
       raise NotMovable, "Run #{run.run_id} is headless; moving a headless run between runners is not supported." if run.headless?
-      raise NotMovable, "Run #{run.run_id} uses the process backend; moving it between runners is not supported." if run.process_backend?
+      if run.process_backend?
+        raise NotMovable, HerdrAvailability.process_refusal("Moving a run between runners", run_id: run.run_id,
+          instead: "Close its session and queue a follow-up on the other runner with baseBranch #{run.branch_name || 'its branch'} instead.")
+      end
       raise NotMovable, "Run #{run.run_id} has no branch yet (its session never started), so there is no work to move." if run.branch_name.blank?
 
       session = run.live_session

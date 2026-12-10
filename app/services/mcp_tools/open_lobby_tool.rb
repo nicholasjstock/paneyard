@@ -26,6 +26,12 @@ module McpTools
 
     def self.call(workspace:, server_context:, branch: nil, driver: nil, model: nil)
       target = WorkspaceResolution.resolve!(server_context:, workspace:, explicit: true)
+      # The lobby is a herdr workspace on the local runner's checkout.
+      refusal = Orchestrator::HerdrAvailability.refusal("Opening a lobby",
+        instead: "Start herdr and try again, or run claude or codex in the checkout yourself with this /mcp/admin as " \
+          "its MCP server. #{Orchestrator::HerdrAvailability::WITHOUT_HERDR}")
+      return ToolResponse.error(refusal, code: "herdr_unavailable") if refusal
+
       opened = Orchestrator::LobbyOpen.call(target, branch:, driver:, model:)
       lobby = opened.fetch(:lobby)
 
