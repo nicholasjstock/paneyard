@@ -103,7 +103,7 @@ A workspace is an existing git checkout (`repository_path`) with a default base 
 A session runs with full access to its own worktree (`--permission-mode bypassPermissions`, `-s danger-full-access`). The per-step filesystem sandbox is gone with the planner that authorized it, and so are the protected-path patterns that outlived it as a line of prompt prose. There is no mandatory PR-review step either: when the operator asks, a session may merge its branch directly into its base branch without waiting on a separate review.
 
 ## Testing Guidelines
-The repository uses RSpec under `spec/`. Add service and job regression coverage for run/session state changes. Run `bundle exec rspec`, `bin/rubocop`, and `git diff --check`.
+The repository uses RSpec under `spec/`. Add service and job regression coverage for run/session state changes. Run `bundle exec rspec`, `bin/rubocop`, and `git diff --check`. `factory.yml` at the repository root names `bundle exec rspec` as the `tests` command, which Factory (Lab) reads from the base branch on GitHub, so changing it goes through this repository's own review.
 
 Stub `Orchestrator::Runner::Herdr` in specs — never open a live socket, because herdr's mutating calls have real, visible effects in the operator's own session. `spec/support/claude_trust.rb` likewise stubs `Runner::ClaudeTrust` so no spec writes the operator's `~/.claude.json` (tag `:claude_trust` to opt out). Do not consume live model capacity to verify dispatch or arg building.
 
