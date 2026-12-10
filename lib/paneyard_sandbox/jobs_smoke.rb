@@ -134,6 +134,10 @@ module PaneyardSandbox
       send(:"group#{group}")
     rescue Failure, Instance::Error, McpClient::Error, SystemCallError, KeyError => error
       record("group #{group} aborted", false, "#{error.class}: #{error.message}", group:)
+    ensure
+      # A job left open (one that stopped at a refusal, say) would hold a
+      # slot from the next group's jobs.
+      @jobs.each_key { |key| close(key) }
     end
 
     # --- 1: local handoff ---------------------------------------------------
@@ -165,6 +169,7 @@ module PaneyardSandbox
       end
       check("local_handoff: its slot was freed (a job queued behind it then started)", 1) do
         expect(probe_waited, "the probe job was not waiting for a slot while the handoff job ran")
+        expect(handoff.dig("session", "live") == false, "the handoff job still holds its slot (#{handoff['status']})")
         probe = wait_for(:probe, 120) { |run| run["status"] != "queued" }
         "probe waited while two slots were held, then left the queue (#{probe['status']})"
       end
@@ -407,6 +412,7 @@ module PaneyardSandbox
         expect(run.dig("jobConfig", "backend") == "process", "jobConfig #{run['jobConfig']}")
         env_checks(run)
       end
+      close(:daemon) # a job still open keeps its detached session through a stop, by design
       check("the unit's ExecStop and service uninstall leave nothing running or installed", 6) do
         output, ok = run_command(unit_env, unit.fetch(:stop), clean: true)
         expect(ok, "ExecStop: #{output}")
@@ -483,8 +489,9 @@ module PaneyardSandbox
     def close(key)
       job = @jobs[key] or return
       run = get_run(key)
-      job[:admin].call_tool("close_session", runId: job[:run_id], workspace: job[:workspace]) if run.dig("session", "live")
-    rescue McpClient::Error
+      tool = ("cancel_run" if run["status"] == "queued") || ("close_session" if run.dig("session", "live"))
+      job[:admin].call_tool(tool, runId: job[:run_id], workspace: job[:workspace]) if tool
+    rescue StandardError # its instance may be gone already
       nil
     end
 
