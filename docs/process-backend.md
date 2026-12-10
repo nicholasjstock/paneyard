@@ -1,10 +1,43 @@
 # The process backend: sessions without herdr
 
-Paneyard is a herdr plugin and herdr stays its default backend. The process
-backend is a second way to run a job's session that needs no terminal manager
-at all: the agent CLI runs headless, as a detached process on the runner, and
-everything Paneyard knows about it comes from its machine-readable output.
-A job chooses it; nothing else changes for the jobs that don't.
+Paneyard is a herdr plugin and herdr stays its default backend where herdr
+is present. The process backend is a second way to run a job's session that
+needs no terminal manager at all: the agent CLI runs headless, as a detached
+process on the runner, and everything Paneyard knows about it comes from its
+machine-readable output. A job chooses it, or gets it on a machine without
+herdr; nothing else changes for the jobs that don't.
+
+## Without herdr, end to end
+
+On a machine with no herdr, every step works without it:
+
+- **Install and run:** a clone, `bin/setup`, then `bin/paneyard start`
+  (`stop`, `restart`, `status`): the herdr plugin's own daemon
+  (`PaneyardPlugin::Daemon`), detached, writing the same `url` file. Outside
+  herdr its state is `~/.local/state/paneyard` and its settings
+  `~/.config/paneyard/.env` (`PaneyardPlugin::Paths`; XDG overrides apply),
+  unless those hold no instance and the herdr plugin's directories do, when
+  it keeps using those. `bin/herdr-plugin config-dir` prints the one in use.
+- **Keep it running:** `bin/paneyard service install` writes a systemd user
+  unit (`~/.config/systemd/user/paneyard.service`) or a launchd agent
+  (`~/Library/LaunchAgents/dev.paneyard.plist`) that runs `paneyard start` at
+  login (`PaneyardPlugin::ServiceUnit`), with the installing shell's PATH; it
+  never kills what the daemon leaves running (`KillMode=process`,
+  `AbandonProcessGroup`), so process sessions outlive a stop as they outlive
+  a restart. `service uninstall` stops and removes it.
+- **Connect the agents:** `bin/paneyard setup [--yes]`, the CLI form of the
+  herdr action `paneyard.setup` (the same code, `Cli#configure_mcp_clients`):
+  it shows what each detected CLI has and what would change, then runs
+  `claude mcp add --transport http -s user paneyard <url>/mcp/admin` and
+  `codex mcp add paneyard --url <url>/mcp/admin`, leaving an up-to-date
+  entry alone and replacing one with a stale URL.
+- **Jobs:** a run that names no backend, on a workspace and instance that
+  name none, gets `process` when the run's runner reports no herdr answering
+  (`Runner::HerdrPresence`, in the runner's `ping` as `herdr`); see
+  [Choosing it](#choosing-it).
+
+Still herdr-only, as before: layouts, the lobby (`open_lobby`), `mode:
+headless` and `herdrSession`, the plugin's popups, and desktop notifications.
 
 ## What herdr does for Paneyard, and what replaces it
 
@@ -141,7 +174,13 @@ always the agent's next input.
 - per workspace: `update_settings` with `workspace` and `defaultBackend`
   (`workspaces.default_backend`);
 - per instance: `update_settings`' `defaultBackend` (Setting `default_backend`);
-- else `herdr`.
+- else the machine's: `herdr` where the run's runner reports a herdr that
+  answers on its socket, `process` where herdr is not installed or not
+  running (`SessionBackend.machine_default`; a runner that cannot be asked,
+  or an older one that does not say, keeps `herdr`). `get_settings` shows the
+  default a job would get on the local runner as `effectiveDefaultBackend`,
+  with `defaultBackendSource` (`setting` or `machine`) and
+  `defaultBackendReason`.
 
 It is resolved when the run is queued and stored in `runs.job_config`
 (`"backend": "process"` only, so a herdr run's configuration is unchanged), so
@@ -179,6 +218,14 @@ No check runs a real model.
   cost, send message, a fresh runner finding a live session (restart), reopen
   with `--resume`, the fresh-start fallback, take-over, the permission prompt,
   a crash, codex, and how the backend is chosen.
+- `spec/integration/without_herdr_spec.rb`: `bin/paneyard start`, `status`,
+  `setup --yes` (against stub claude and codex CLIs) and `stop`, with herdr
+  absent from PATH and a scratch HOME, and a job that names no backend
+  running on this backend with the fake agent and reporting.
+- `spec/services/orchestrator/session_backend_spec.rb`,
+  `spec/services/orchestrator/runner/herdr_presence_spec.rb`: the default
+  with and without herdr; `spec/lib/paneyard_plugin/{paths,cli}_spec.rb`:
+  the directories, `setup` and the service units.
 - `spec/services/orchestrator/runner/process_spec.rb`: reading the stream,
   the transcript tail, plain-git worktrees, the sandbox guard.
 - `bin/sandbox verify` drives one process-backend run out of process: it

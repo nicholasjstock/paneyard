@@ -32,16 +32,19 @@ module Orchestrator
 
       # That this runner answers, and which machine it is on: what
       # registering a remote runner checks first (register_runner).
-      def ping
+      #
+      # herdr: true adds "herdr", whether this machine's herdr answers
+      # (HerdrPresence), which decides the default backend for a run here
+      # (Orchestrator::SessionBackend). Only on request: a launch pings for the
+      # capabilities, and a headless run must not reach the operator's herdr.
+      def ping(herdr: false)
         # capabilities: what this runner's code can do that an older one's
         # could not; "herdr_sessions" is headless runs (HerdrSessions),
         # "shared_herdr_sessions" headless runs sharing one named session,
         # "process_backend" sessions without herdr (Runner::Process).
-        # herdr: whether this machine's herdr answers (HerdrPresence), which
-        # decides the default backend here (Orchestrator::SessionBackend).
-        { "hostname" => Socket.gethostname, "runtime_root" => runtime_root,
-          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend],
-          "herdr" => HerdrPresence.status }
+        answer = { "hostname" => Socket.gethostname, "runtime_root" => runtime_root,
+          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend] }
+        herdr ? answer.merge("herdr" => HerdrPresence.status) : answer
       end
 
       # --- Worktrees --------------------------------------------------------

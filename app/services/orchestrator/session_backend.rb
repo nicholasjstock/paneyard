@@ -10,10 +10,10 @@ module Orchestrator
   # A run's backend is fixed when it is queued: queue_run's `backend`, else
   # its workspace's default (workspaces.default_backend), else the instance
   # default (Setting default_backend), else the machine's: herdr where the
-  # run's runner reports a herdr that answers (its `ping`'s "herdr"), and
+  # run's runner reports a herdr that answers (`ping(herdr: true)`), and
   # process where it does not -- a machine with no herdr installed or
   # running, where a herdr run could only fail to launch. A runner that does
-  # not answer, or does not say, keeps herdr. Only "process" is stored
+  # not answer, or does not say (older code refuses the argument), keeps herdr. Only "process" is stored
   # (runs.job_config "backend"), so a herdr run's configuration is what it
   # always was. The rest of the orchestrator does not branch on it: it is
   # handed to the runner (provision_worktree's `backend`, the session spec),
@@ -52,7 +52,7 @@ module Orchestrator
     # What the runner (a RegisteredRunner, nil for the local one) says about
     # its herdr; {} when it cannot be asked.
     def herdr_presence(runner)
-      presence = Runner.for(runner).ping["herdr"]
+      presence = Runner.for(runner).ping(herdr: true)["herdr"]
       presence.is_a?(Hash) ? presence : {}
     rescue Runner::Error
       {}

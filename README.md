@@ -83,6 +83,7 @@ herdr plugin action invoke setup --plugin paneyard
   - [Settings, updates and removal](#settings-updates-and-removal)
   - [Running Paneyard on another machine](#running-paneyard-on-another-machine)
   - [Running without the plugin](#running-without-the-plugin)
+  - [Without herdr](#without-herdr)
 - [How a job works](#how-a-job-works)
 - [Workspace layouts](#workspace-layouts)
 - [Configuration](#configuration)
@@ -105,7 +106,7 @@ This is a tool for one trusted person on their own machine. Treat anything that 
 
 ## Requirements
 
-- **[herdr](https://herdr.dev) 0.7.0 or newer, running.** herdr owns every terminal pane and agent process, and Paneyard installs into it as a plugin.
+- **[herdr](https://herdr.dev) 0.7.0 or newer, running.** herdr owns every terminal pane and agent process, and Paneyard installs into it as a plugin. Without herdr, see [Without herdr](#without-herdr): jobs then run as headless processes.
 - **macOS or Linux**, on Intel or ARM64. Windows is not supported.
 - **`curl`, `tar`, and a SHA-256 utility** (`shasum` on macOS, `sha256sum` on Linux). The plugin downloads a verified, platform-specific Ruby and production gem bundle; it does not need a system Ruby, Bundler, compiler, or development headers.
 - **git**, with each repository you want to queue tasks for checked out as described in [Preparing a repository](./docs/operating.md#preparing-a-repository).
@@ -287,6 +288,22 @@ bin/service start            # also: stop | restart | status; http://127.0.0.1:7
 `bin/service` keeps its state in the clone's `storage/` and logs to `log/production_service.log`; [Long-running: `bin/service`](./docs/operating.md#long-running-binservice) has the details, and [CONTRIBUTING.md](./CONTRIBUTING.md) covers `bin/dev` and the sandbox.
 
 To move from `bin/service` to the plugin with your history, stop `bin/service`, run `paneyard.stop`, copy `storage/production*.sqlite3` from the clone into `~/.local/state/herdr/plugins/paneyard/storage/`, and invoke any action. (Two instances side by side are safe for your worktrees, since each only ever cleans up its own runs', but they share no queue and no concurrency cap.)
+
+### Without herdr
+
+Paneyard also runs on a machine with no herdr at all, as a local MCP server for Claude Code and Codex. Jobs then run on the [process backend](./docs/process-backend.md): the agent CLI headless (`claude -p`, `codex exec`) in its own git worktree, with its transcript tail in `get_run` and `paneyard attach <run>` to take one over in your terminal. You need Ruby (the version in `.ruby-version`) and Bundler, git, and `claude` and/or `codex` signed in.
+
+```sh
+git clone https://github.com/nicholasjstock/paneyard.git && cd paneyard
+bin/setup                    # install gems
+bin/paneyard start           # also: stop | restart | status; prints its URL
+bin/paneyard service install # optional: start it at every login (systemd user unit, or launchd agent on macOS)
+bin/paneyard setup           # register <url>/mcp/admin with claude and codex at user scope (--yes: don't ask)
+```
+
+`paneyard start` runs the same detached daemon as the plugin, on a free local port it keeps. Its state is in `~/.local/state/paneyard` (the URL in its `url` file, the log in `log/paneyard.log`) and its settings in `~/.config/paneyard/.env`. A machine where the herdr plugin already ran Paneyard keeps using the plugin's directories, and its data. `paneyard setup` shows what it will change in each CLI's configuration before asking, leaves an up-to-date entry alone and updates one with an old URL; run it again if the port ever changes. `paneyard service uninstall` removes the login service. Put `bin/paneyard` on your `PATH` (or link it into `~/.local/bin`) to type `paneyard`.
+
+A job that names no backend runs on herdr where herdr answers and on the process backend where it is not installed or not running; a backend named for the job, its workspace or the instance (`update_settings`' `defaultBackend`) still wins. `get_settings` shows which applies and why (`effectiveDefaultBackend`, `defaultBackendReason`). Without herdr there are no workspace layouts, lobbies or headless herdr sessions, and nothing to watch live: read reports with `get_run`, and send a session more work with `send_session_message`.
 
 ## How a job works
 

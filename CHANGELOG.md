@@ -15,6 +15,7 @@ The first public version. It includes:
 - A permission a headless claude needs goes through `--permission-prompt-tool` to `/mcp/run`'s `permission_prompt`, which reports the run `blocked` with the question and denies it for now. codex's exec mode has no such hook.
 - `bin/paneyard attach <run>` (the plugin CLI; `take_over_session` on `/mcp/admin`) stops a process-backend session and resumes its conversation interactively in the operator's terminal, recording the take-over (`run_sessions.taken_over_at`).
 - Migration: `workspaces.default_backend`, `run_sessions.usage`, `run_sessions.taken_over_at`.
+- Without herdr end to end: `bin/paneyard start|stop|status|restart` runs the plugin's daemon from a clone, with state in `~/.local/state/paneyard` and settings in `~/.config/paneyard` (the herdr plugin's directories when they already hold an instance); `bin/paneyard service install|uninstall` writes a systemd user unit or launchd agent that starts it at login; `bin/paneyard setup [--yes]`, sharing the herdr action's code, registers `/mcp/admin` with claude and codex. A job that names no backend gets `process` where the runner's herdr does not answer (the runner's `ping` reports `herdr`), and `get_settings` shows `effectiveDefaultBackend` and why.
 
 ### herdr plugin
 

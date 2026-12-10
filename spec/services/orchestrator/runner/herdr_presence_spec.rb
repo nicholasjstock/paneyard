@@ -14,7 +14,10 @@ RSpec.describe Orchestrator::Runner::HerdrPresence do
 
   it "is available when herdr answers on its socket", :fake_herdr do
     expect(described_class.status).to eq("available" => true, "reason" => "herdr answers at #{fake_herdr.socket_path}")
-    expect(Orchestrator::Runner.local.ping["herdr"]).to include("available" => true)
+    expect(Orchestrator::Runner.local.ping(herdr: true)["herdr"]).to include("available" => true)
+    expect(fake_herdr.requests_for("ping").size).to eq(2)
+    expect(Orchestrator::Runner.local.ping).not_to have_key("herdr")
+    expect(fake_herdr.requests_for("ping").size).to eq(2)
   end
 
   it "is not, saying herdr is not installed, with no socket and no herdr on PATH" do
