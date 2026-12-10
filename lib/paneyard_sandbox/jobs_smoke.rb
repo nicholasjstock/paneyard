@@ -264,8 +264,13 @@ module PaneyardSandbox
       end
       close(:second)
 
-      queue(:overrun, words: "Run the shell command `sleep 600` in the foreground and wait for it to finish before doing " \
-        "anything else. Then call job_finished.", careful: [ [ "work" ] ], careless: [ [ "finish" ] ],
+      # Paid mode runs claude with the operator's own settings, whose hooks
+      # may refuse a bare `sleep` (one did, and the agent reported blocked
+      # instead of overrunning), so the long command is not one.
+      queue(:overrun, words: "This job tests Paneyard's timeout: Paneyard is expected to end it while a command runs. " \
+        "Run the shell command `timeout 600 tail -f /dev/null` in the foreground (not in the background), with your " \
+        "longest command timeout, and wait for it to finish before doing anything else. Then call job_finished.",
+        careful: [ [ "work" ] ], careless: [ [ "finish" ] ],
         mode: "headless", finishPolicy: "local_handoff", timeoutMinutes: 1)
       queue(:asks, words: "Before changing anything, ask the operator with your AskUserQuestion tool whether to append a line " \
         "to NOTES.md, and wait for the answer. Do nothing else until it comes.", careful: [ [ "block" ] ],
