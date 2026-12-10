@@ -43,6 +43,8 @@ RSpec.describe PaneyardSandbox::JobsSmoke do
 
       expect(smoke.send(:failed_process_turn, run)).to eq("model gpt-x is not supported")
       expect(smoke.send(:failed_process_turn, run.merge("checkpoints" => [ {} ]))).to be_nil
+      expect(smoke.send(:failed_process_turn, "session" => nil)).to be_nil
+      expect(smoke.send(:failed_process_turn, "session" => { "herdrWorkspace" => "w1:p1", "agentStatus" => "idle" })).to be_nil
       File.write(File.join(dir, "events.jsonl"), JSON.generate(type: "paneyard_turn_end", status: 0) + "\n")
       expect(smoke.send(:failed_process_turn, run)).to be_nil
     end

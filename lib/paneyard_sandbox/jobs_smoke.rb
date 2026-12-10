@@ -574,7 +574,10 @@ module PaneyardSandbox
     # failed (codex refusing its model, say) will do nothing more: the error,
     # from its event stream, rather than waiting out agent_timeout.
     def failed_process_turn(run)
-      key = run.dig("session", "herdrWorkspace").to_s.delete_prefix!("process//") or return nil
+      pane = run.dig("session", "herdrWorkspace").to_s
+      return nil unless pane.start_with?("process//")
+
+      key = pane.delete_prefix("process//")
       return nil unless run.dig("session", "agentStatus") == "idle" && run["checkpoints"].to_a.empty?
 
       events = Dir.glob(File.join(@scratch, "**", "process-sessions", key, "events.jsonl")).first or return nil
