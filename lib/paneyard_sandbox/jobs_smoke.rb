@@ -51,13 +51,21 @@ module PaneyardSandbox
   # databases, runtime files, daemon state and service unit are all there.
   # HOME is scratch too in dry mode; paid mode keeps the operator's HOME (and
   # any CLAUDE_CONFIG_DIR/CODEX_HOME) so the real CLIs are logged in, which
-  # marks the scratch worktrees trusted in their config. systemctl is a
+  # marks the scratch worktrees trusted in their config. Their XDG
+  # directories are scratch, so claude's auto-updater would install into
+  # scratch and re-point the operator's ~/.local/bin/claude there, a link
+  # the cleanup then breaks: paid sessions get DISABLE_AUTOUPDATER, and the
+  # run checks (and restores) the operator's claude and codex links after.
+  # systemctl is a
   # recorder: the operator's user manager is never asked to load anything.
   # The operator's herdr is never addressed; notifications go to a recorder.
   class JobsSmoke
     class Failure < StandardError; end
 
     POLL_SECONDS = 0.5
+    # A paid session runs the operator's own claude with scratch XDG
+    # directories: it must not update (install) itself there.
+    NO_UPDATER = { "DISABLE_AUTOUPDATER" => "1" }.freeze
     GROUPS = {
       1 => "local_handoff", 2 => "headless", 3 => "instructions, artifacts, successors", 4 => "process backend",
       5 => "without herdr", 6 => "daemon packaging", 7 => "environment"
@@ -102,6 +110,7 @@ module PaneyardSandbox
     def call
       @started_at = Time.now.utc
       @scratch = File.realpath(Dir.mktmpdir("pydj"))
+      @operator_clis = operator_clis if @paid
       say("smoke jobs: #{@paid ? "PAID, claude #{@claude_model}, codex #{@codex_model}" : 'dry (scripted stand-ins, no model)'}; " \
         "style #{@style}; groups #{@groups.join(',')}; herdr #{@herdr_bin || 'not installed'}; scratch #{@scratch}")
       prepare_scratch!
@@ -387,7 +396,7 @@ module PaneyardSandbox
       end
       unit = parse_unit(unit_path)
       unit_env = { "HOME" => env["HOME"], "XDG_RUNTIME_DIR" => env["XDG_RUNTIME_DIR"], "HERDR_SOCKET_PATH" => env["HERDR_SOCKET_PATH"] }
-        .merge(@paid ? @env.to_h.slice("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_API_KEY", "OPENAI_API_KEY") : agent_home)
+        .merge(@paid ? @env.to_h.slice("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_API_KEY", "OPENAI_API_KEY").merge(NO_UPDATER) : agent_home)
         .merge(unit.fetch(:env))
       check("the unit's ExecStart starts Paneyard with no herdr", 6) do
         output, ok = run_command(unit_env, unit.fetch(:start), clean: true)
@@ -618,7 +627,7 @@ module PaneyardSandbox
     # Dry: everything in scratch. Paid: the operator's HOME, where the real
     # CLIs keep their login.
     def agent_home
-      return { "HOME" => @env.fetch("HOME", Dir.home) } if @paid
+      return { "HOME" => @env.fetch("HOME", Dir.home) }.merge(NO_UPDATER) if @paid
 
       home = File.join(@scratch, "home")
       { "HOME" => home, "CLAUDE_CONFIG_DIR" => File.join(home, ".claude"), "CODEX_HOME" => File.join(home, ".codex") }
@@ -788,6 +797,30 @@ module PaneyardSandbox
       FileUtils.rm_rf(@scratch)
       record("cleanup: no process or file left behind", leftovers.empty? && !File.exist?(@scratch),
         leftovers.empty? ? "removed #{@scratch}" : "still running: #{leftovers}")
+      check_operator_clis! if @operator_clis
+    end
+
+    # The operator's real claude and codex, as found on their PATH: each
+    # path and, for a link, where it points.
+    def operator_clis
+      %w[claude codex].filter_map do |cli|
+        path = find(cli, @env["PANEYARD_SMOKE_#{cli.upcase}_BIN"]) or next
+        [ path, File.symlink?(path) ? File.readlink(path) : nil ]
+      end.to_h
+    end
+
+    # A paid run must leave them as they were. A link that moved is put back
+    # (it pointed at a file that still exists) and the run fails.
+    def check_operator_clis!
+      moved = @operator_clis.filter_map do |path, target|
+        now = File.symlink?(path) ? File.readlink(path) : nil
+        next if now == target
+
+        File.symlink(target, "#{path}.smoke-restore") && File.rename("#{path}.smoke-restore", path) if target
+        "#{path} pointed at #{target.inspect}, then #{now.inspect}#{target ? ' (put back)' : ''}"
+      end
+      record("cleanup: the operator's claude and codex are as they were", moved.empty?,
+        moved.empty? ? @operator_clis.map { |path, target| "#{path} -> #{target || 'a file'}" }.join("; ") : moved.join("; "))
     end
 
     def collect_logs!

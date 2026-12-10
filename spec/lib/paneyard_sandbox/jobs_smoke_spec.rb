@@ -77,4 +77,30 @@ RSpec.describe PaneyardSandbox::JobsSmoke do
     expect(smoke.score).to eq(0.5)
     expect(smoke).not_to be_passed
   end
+
+  it "keeps a paid session's claude from updating itself, and puts back an operator's link that moved" do
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      FileUtils.mkdir_p([ bin, File.join(dir, "versions") ])
+      real = File.join(dir, "versions", "2.1.341")
+      File.write(real, "#!/bin/sh\n")
+      File.chmod(0o755, real)
+      File.symlink(real, File.join(bin, "claude"))
+      smoke = described_class.new(app_root:, paid: true, env: { "HOME" => dir, "PATH" => bin }, out: StringIO.new)
+      expect(smoke.send(:agent_home)).to include("DISABLE_AUTOUPDATER" => "1")
+
+      smoke.instance_variable_set(:@operator_clis, smoke.send(:operator_clis))
+      # What claude's updater did with scratch XDG directories: the link moved into scratch.
+      File.unlink(File.join(bin, "claude"))
+      File.symlink(File.join(dir, "scratch", "data", "claude", "versions", "2.1.341"), File.join(bin, "claude"))
+      smoke.send(:check_operator_clis!)
+
+      expect(File.readlink(File.join(bin, "claude"))).to eq(real)
+      check = smoke.checks.last
+      expect(check).to include(name: "cleanup: the operator's claude and codex are as they were", ok: false)
+
+      smoke.send(:check_operator_clis!)
+      expect(smoke.checks.last[:ok]).to be(true)
+    end
+  end
 end
