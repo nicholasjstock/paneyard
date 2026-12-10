@@ -82,6 +82,38 @@ module PaneyardSandbox
     # What a job's environment must not carry from Paneyard itself.
     FORBIDDEN_ENV = /\A(BUNDLE_\w+|BUNDLER_\w+|RUBYOPT|RUBYLIB|RAILS_ENV|RACK_ENV|SECRET_KEY_BASE|RAILS_MASTER_KEY|PORT|PIDFILE|BINDING|PANEYARD_\w+|HERDR_PLUGIN_\w+|PUMA_\w+)=/
 
+    # A codex model whose slug names a small tier.
+    CHEAP_CODEX = /mini|nano|luna|lite/
+
+    # The codex model a paid run uses: the one asked for, which codex must
+    # offer, else the last small-tier model `codex debug models` lists. A
+    # hard-wired default went stale: codex refused it, and that job sat idle
+    # for the whole wait. ArgumentError, before anything starts, otherwise.
+    def self.codex_model(requested, offered)
+      requested = nil if requested.to_s.empty?
+      return requested if requested && (offered.nil? || offered.include?(requested))
+      raise ArgumentError, "codex does not offer #{requested}; it offers #{offered.join(', ')}" if requested
+      raise ArgumentError, "could not list codex's models (`codex debug models`); set PANEYARD_SMOKE_CODEX_MODEL" if offered.to_a.empty?
+
+      offered.reverse.find { |slug| slug.match?(CHEAP_CODEX) } || offered.last
+    end
+
+    # The models `codex debug models` lists (as Runner::ModelDiscovery reads
+    # them), or nil when it cannot say. No model is called.
+    def self.codex_offers(env = ENV)
+      bin = env["PANEYARD_SMOKE_CODEX_BIN"].to_s
+      bin = env["PATH"].to_s.split(":").map { |dir| File.join(dir, "codex") }.find { |path| File.executable?(path) } if bin.empty?
+      return nil unless bin
+
+      output, status = Open3.capture2(bin, "debug", "models", err: File::NULL)
+      return nil unless status.success?
+
+      JSON.parse(output).fetch("models", []).reject { |model| model["slug"].to_s.empty? || model["visibility"] == "hide" }
+        .sort_by { |model| model["priority"] || Float::INFINITY }.map { |model| model["slug"] }
+    rescue SystemCallError, JSON::ParserError
+      nil
+    end
+
     def self.estimate(groups)
       sessions = Hash.new(0)
       groups.each { |group| SESSIONS.fetch(group).each { |driver, count| sessions[driver] += count } }
@@ -100,7 +132,7 @@ module PaneyardSandbox
       @out = out
       @env = env
       @claude_model = claude_model || env["PANEYARD_SMOKE_CLAUDE_MODEL"].to_s.then { |m| m.empty? ? "haiku" : m }
-      @codex_model = codex_model || env["PANEYARD_SMOKE_CODEX_MODEL"].to_s.then { |m| m.empty? ? "gpt-5.4-mini" : m }
+      @codex_model = codex_model || env["PANEYARD_SMOKE_CODEX_MODEL"].to_s.then { |m| m.empty? ? nil : m }
       @herdr_bin = find("herdr", env["PANEYARD_HERDR_BIN"])
       @checks = []
       @jobs = {}
@@ -527,6 +559,9 @@ module PaneyardSandbox
         run = get_run(key)
         return run if yield(run)
         raise Failure, "#{key} failed to launch: #{run['launchError']}" if run["status"] == "failed" && run["launchError"]
+        if (error = failed_process_turn(run))
+          raise Failure, "#{key} (#{run_id(key)}): its CLI's turn failed and it is idle with no report: #{error}"
+        end
         raise Failure, "#{key} (#{run_id(key)}): timed out after #{timeout}s; last state #{JSON.generate(run)[0, 800]}" if Time.now > deadline
 
         sleep POLL_SECONDS
@@ -534,6 +569,28 @@ module PaneyardSandbox
     end
 
     def agent_timeout = @paid ? 600 : 180
+
+    # A process-backend session idle with no report after a turn that
+    # failed (codex refusing its model, say) will do nothing more: the error,
+    # from its event stream, rather than waiting out agent_timeout.
+    def failed_process_turn(run)
+      key = run.dig("session", "herdrWorkspace").to_s.delete_prefix!("process//") or return nil
+      return nil unless run.dig("session", "agentStatus") == "idle" && run["checkpoints"].to_a.empty?
+
+      events = Dir.glob(File.join(@scratch, "**", "process-sessions", key, "events.jsonl")).first or return nil
+      error = nil
+      failed = false
+      File.foreach(events) do |line|
+        event = JSON.parse(line) rescue next
+        case event["type"]
+        when "error", "turn.failed" then error = event.dig("error", "message") || event["message"]
+        when "paneyard_turn_end" then failed = event["status"].to_i != 0
+        when "result" then failed = event["is_error"] == true
+          error = event["result"] if failed
+        end
+      end
+      failed ? (error || "no message").to_s[0, 300] : nil
+    end
 
     # The handoff's commit is the branch tip, adds the line, and is the only
     # thing that moved: origin has only main, unchanged, and so does the

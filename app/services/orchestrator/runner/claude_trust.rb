@@ -21,12 +21,13 @@ module Orchestrator
       end
 
       def trust_in!(dir, config_path)
-        config = File.exist?(config_path) ? JSON.parse(File.read(config_path)) : {}
-        return false if config.dig("projects", dir, "hasTrustDialogAccepted")
+        ConfigFile.update!(config_path) do |text|
+          config = text ? JSON.parse(text) : {}
+          next nil if config.dig("projects", dir, "hasTrustDialogAccepted")
 
-        (config["projects"] ||= {})[dir] = (config["projects"][dir] || {}).merge("hasTrustDialogAccepted" => true)
-        ConfigFile.replace!(config_path, JSON.pretty_generate(config))
-        true
+          (config["projects"] ||= {})[dir] = (config["projects"][dir] || {}).merge("hasTrustDialogAccepted" => true)
+          JSON.pretty_generate(config)
+        end
       end
 
       # The config this process's environment names, created if need be, and

@@ -10,8 +10,56 @@ RSpec.describe PaneyardSandbox::JobsSmoke do
   let(:app_root) { File.expand_path("../../..", __dir__) }
   let(:script) { File.join(app_root, "script", "smoke_jobs") }
 
-  def smoke_jobs(*args)
-    Open3.capture2e({ "PANEYARD_SMOKE_PAID" => nil }, RbConfig.ruby, script, *args)
+  def smoke_jobs(*args, env: {})
+    Open3.capture2e({ "PANEYARD_SMOKE_PAID" => nil }.merge(env), RbConfig.ruby, script, *args)
+  end
+
+  describe ".codex_model" do
+    let(:offered) { %w[gpt-6.2-sol gpt-6-luna gpt-6-sol gpt-5.6-luna gpt-5.6-mega] }
+
+    it "takes the last small-tier model codex lists when none is asked for" do
+      expect(described_class.codex_model(nil, offered)).to eq("gpt-5.6-luna")
+      expect(described_class.codex_model("", %w[big bigger])).to eq("bigger")
+    end
+
+    it "takes a model asked for only if codex offers it" do
+      expect(described_class.codex_model("gpt-6-sol", offered)).to eq("gpt-6-sol")
+      expect { described_class.codex_model("gpt-5.4-mini", offered) }.to raise_error(ArgumentError, /does not offer gpt-5.4-mini/)
+      expect(described_class.codex_model("gpt-5.4-mini", nil)).to eq("gpt-5.4-mini")
+      expect { described_class.codex_model(nil, nil) }.to raise_error(ArgumentError, /PANEYARD_SMOKE_CODEX_MODEL/)
+    end
+  end
+
+  it "stops waiting on a process job idle with no report after a failed turn, with the CLI's error" do
+    Dir.mktmpdir("smoke-turn") do |scratch|
+      smoke = described_class.new(app_root:)
+      smoke.instance_variable_set(:@scratch, scratch)
+      dir = File.join(scratch, "run_sessions", "process-sessions", "k1")
+      FileUtils.mkdir_p(dir)
+      events = [ { type: "thread.started", thread_id: "t" }, { type: "error", message: "model gpt-x is not supported" },
+        { type: "turn.failed", error: { message: "model gpt-x is not supported" } }, { type: "paneyard_turn_end", status: 1 } ]
+      File.write(File.join(dir, "events.jsonl"), events.map { |event| JSON.generate(event) }.join("\n") + "\n")
+      run = { "session" => { "herdrWorkspace" => "process//k1", "agentStatus" => "idle" }, "checkpoints" => [] }
+
+      expect(smoke.send(:failed_process_turn, run)).to eq("model gpt-x is not supported")
+      expect(smoke.send(:failed_process_turn, run.merge("checkpoints" => [ {} ]))).to be_nil
+      File.write(File.join(dir, "events.jsonl"), JSON.generate(type: "paneyard_turn_end", status: 0) + "\n")
+      expect(smoke.send(:failed_process_turn, run)).to be_nil
+    end
+  end
+
+  it "refuses a paid codex run on a model codex does not offer, before starting anything" do
+    Dir.mktmpdir("smoke-codex") do |dir|
+      codex = File.join(dir, "codex")
+      File.write(codex, "#!/bin/sh\necho '{\"models\":[{\"slug\":\"gpt-6-luna\",\"priority\":2},{\"slug\":\"hidden\",\"visibility\":\"hide\"}]}'\n")
+      File.chmod(0o755, codex)
+      env = { "PANEYARD_SMOKE_CODEX_BIN" => codex, "PANEYARD_SMOKE_CODEX_MODEL" => "gpt-5.4-mini" }
+
+      output, status = smoke_jobs("--paid", "--groups", "4", env:)
+      expect(status).not_to be_success
+      expect(output).to include("refusing: codex does not offer gpt-5.4-mini; it offers gpt-6-luna")
+      expect(output).not_to include("PAID run")
+    end
   end
 
   it "estimates a paid run by the sessions each group starts" do

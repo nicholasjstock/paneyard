@@ -23,10 +23,16 @@
 # A `[smoke-player: ...]` directive (script/smoke_jobs's dry mode) runs the
 # steps it lists instead (PaneyardSandbox::SmokePlayer).
 #
+# Like the real CLI, it starts at a folder-trust prompt, and does nothing
+# with what is typed, unless its config ($CLAUDE_CONFIG_DIR/.claude.json,
+# else ~/.claude.json) marks the folder or a parent of it trusted, as
+# Paneyard's Runner::ClaudeTrust does before every launch.
+#
 # The MCP URL and bearer come from the --mcp-config file Paneyard launched it
 # with, as for the real CLI.
 require "io/console"
 require "json"
+require "pathname"
 require_relative "../lib/paneyard_sandbox/mcp_client"
 require_relative "../lib/paneyard_sandbox/smoke_player"
 
@@ -43,11 +49,27 @@ class SmokeClaude
   def run
     %w[TERM HUP INT].each { |signal| trap(signal) { exit 0 } }
     print "\e[?2004h"
+    return untrusted unless trusted?
+
     idle("Claude Code stand-in (smoke test), pid #{Process.pid}")
     read_prompts { |text| handle(text) }
   end
 
   private
+
+  def trusted?
+    config = File.join(ENV["CLAUDE_CONFIG_DIR"].to_s.empty? ? Dir.home : ENV["CLAUDE_CONFIG_DIR"], ".claude.json")
+    projects = File.exist?(config) ? JSON.parse(File.read(config)).fetch("projects", {}) : {}
+    [ Dir.pwd, ENV["PWD"] ].compact.uniq.any? do |dir|
+      Pathname(dir).ascend.any? { |path| projects.dig(path.to_s, "hasTrustDialogAccepted") }
+    end
+  end
+
+  def untrusted
+    clear
+    say("Do you trust the files in this folder?\r\n\r\n#{Dir.pwd}\r\n\r\n❯ 1. Yes, proceed\r\n  2. No, exit")
+    read_prompts { |text| say("at the folder-trust prompt; ignored #{text.length} characters") }
+  end
 
   def read_prompts
     buffer = +""

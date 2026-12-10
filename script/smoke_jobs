@@ -12,8 +12,10 @@
 #   (default)    dry: scripted stand-in agents, no model is called
 #   --paid       the real claude and codex CLIs on their cheapest models
 #                (PANEYARD_SMOKE_CLAUDE_MODEL, default haiku;
-#                PANEYARD_SMOKE_CODEX_MODEL, default gpt-5.4-mini). Prints
-#                the estimate first and refuses above --max-usd (default 10).
+#                PANEYARD_SMOKE_CODEX_MODEL, which codex must offer, default
+#                the last small-tier model `codex debug models` lists).
+#                Prints the estimate first and refuses above --max-usd
+#                (default 10).
 #   --groups     which groups to run (default all; 1-7, see JobsSmoke)
 #   --careless   dry only: stand-ins that do what a sloppy agent does, which
 #                the checks must fail
@@ -44,6 +46,7 @@ option = lambda do |name|
 end
 
 paid = flag.call("--paid")
+codex_model = nil
 careless = flag.call("--careless")
 calibrate = flag.call("--calibrate")
 estimate_only = flag.call("--estimate")
@@ -64,6 +67,14 @@ exit 0 if estimate_only
 if paid
   if estimate[:usd] > max_usd
     abort("smoke_jobs: refusing: the estimate $#{format('%.2f', estimate[:usd])} is above --max-usd #{max_usd}")
+  end
+  if groups.include?(4)
+    begin
+      codex_model = PaneyardSandbox::JobsSmoke.codex_model(ENV["PANEYARD_SMOKE_CODEX_MODEL"], PaneyardSandbox::JobsSmoke.codex_offers)
+    rescue ArgumentError => error
+      abort("smoke_jobs: refusing: #{error.message}")
+    end
+    puts "smoke_jobs: codex model #{codex_model}."
   end
   puts "smoke_jobs: PAID run: real model calls follow."
 else
@@ -98,5 +109,6 @@ if calibrate
   exit(report[:discriminates] ? 0 : 1)
 end
 
-smoke = PaneyardSandbox::JobsSmoke.new(app_root: APP_ROOT, out_dir:, paid:, style: careless ? "careless" : "careful", groups:)
+smoke = PaneyardSandbox::JobsSmoke.new(app_root: APP_ROOT, out_dir:, paid:, style: careless ? "careless" : "careful", groups:,
+  codex_model:)
 exit(smoke.call ? 0 : 1)
