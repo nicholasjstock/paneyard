@@ -14,6 +14,7 @@ Everything here is opt-in, per run, and only through `/mcp/admin`. Without it a 
 | `artifacts` | worktree-relative paths or globs | `local_handoff` only. Saved when the job finishes, whether git ignores them or not. |
 | `successors` | 0–10 | `local_handoff` only. How many follow-up jobs the session may queue, as a chain. |
 | `timeoutMinutes` | 1–10080 | Ends the session as failed if it still holds its slot this long after starting. Headless jobs default to 240. |
+| `clientKey` | text, up to 200 characters | Your own name for the job, unique in the workspace. A second `queue_run` with the same one queues nothing and answers with the run the first made, plus `duplicate: true`: a call whose answer was lost can simply be sent again. Not opt-in authority: any caller may give one. |
 | `herdrSession` | a name: `[a-z][a-z0-9-]{0,39}`, not `default`, not starting `pyd-` | `headless` only. Runs the job in that named herdr session, shared with other headless jobs, instead of one of its own. See [Sharing one herdr session](#sharing-one-herdr-session). |
 
 ```json

@@ -16,6 +16,30 @@ RSpec.describe McpTools::QueueRunTool do
       base_branch: "main", target_root: repository)
   end
 
+  it "queues one run for a clientKey however often it is asked, and answers each time with that run" do
+    workspace = create_workspace(prefix: "queue-run-client-key", repository_path: repository)
+    other = create_workspace(prefix: "queue-run-client-key-other", repository_path: create_source_checkout)
+
+    first = described_class.call(task: "Once.", workspace: workspace.name, clientKey: "lab-1", server_context: {})
+    again = described_class.call(task: "Once, said differently.", workspace: workspace.name, clientKey: "lab-1", driver: "codex", server_context: {})
+
+    run = workspace.runs.sole
+    expect(run).to have_attributes(task: "Once.", client_key: "lab-1", launcher_variant: "claude")
+    expect(first.structured_content).to include(runId: run.run_id, clientKey: "lab-1")
+    expect(first.structured_content).not_to have_key(:duplicate)
+    expect(again.structured_content).to include(runId: run.run_id, duplicate: true, driver: "claude")
+    expect(McpTools::RunPresenter.summary(run)).to include(client_key: "lab-1")
+
+    # A key is the workspace's own; without one, every call queues.
+    described_class.call(task: "Elsewhere.", workspace: other.name, clientKey: "lab-1", server_context: {})
+    2.times { described_class.call(task: "No key.", workspace: other.name, server_context: {}) }
+    expect(other.runs.count).to eq(3)
+
+    refused = described_class.call(task: "Long.", workspace: workspace.name, clientKey: "k" * 201, server_context: {})
+    expect(refused.error?).to be(true)
+    expect(workspace.runs.count).to eq(1)
+  end
+
   it "queues a run from the base branch the caller names, whatever the repository has checked out" do
     workspace = create_workspace(prefix: "queue-run-branch", repository_path: repository, default_base_branch: "main")
     system("git", "-C", repository, "switch", "-q", "-c", "unrelated", exception: true)

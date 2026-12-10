@@ -36,6 +36,8 @@ module McpTools
         # herdr, or process: a headless CLI process without herdr
         # (docs/process-backend.md).
         backend: run.backend,
+        # The caller's own name for the job (queue_run's clientKey), if it gave one.
+        client_key: run.client_key,
         session: session && session_summary(session, run:),
         started_at: run.started_at&.iso8601,
         stopped_at: run.stopped_at&.iso8601,

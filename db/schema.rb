@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_10_120000) do
   create_table "lobbies", force: :cascade do |t|
     t.integer "workspace_id", null: false
     t.string "branch", null: false
@@ -133,10 +133,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_120000) do
     t.string "handoff_from_run_id"
     t.string "expected_base_sha"
     t.string "handoff_key"
+    t.string "client_key"
     t.index ["handoff_key"], name: "index_runs_on_handoff_key", unique: true
     t.index ["run_id"], name: "index_runs_on_run_id", unique: true
     t.index ["runner_id"], name: "index_runs_on_runner_id"
     t.index ["status"], name: "index_runs_on_status"
+    t.index ["workspace_id", "client_key"], name: "index_runs_on_workspace_id_and_client_key", unique: true, where: "client_key IS NOT NULL"
     t.index ["workspace_id"], name: "index_runs_on_workspace_id"
     t.index ["worktree_name"], name: "index_runs_on_worktree_name"
   end
