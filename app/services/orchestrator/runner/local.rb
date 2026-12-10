@@ -47,6 +47,19 @@ module Orchestrator
         herdr ? answer.merge("herdr" => HerdrPresence.status) : answer
       end
 
+      # Whether this machine's herdr answers, as { "available" => true } or
+      # { "available" => false, "reason" }: what the herdr-only tools check
+      # before reaching for it (Orchestrator::HerdrAvailability). A short
+      # timeout, so a wedged herdr costs a listing seconds at most.
+      def herdr_status
+        Herdr.request!("ping", timeout: HERDR_STATUS_TIMEOUT_SECONDS)
+        { "available" => true }
+      rescue Herdr::Error => error
+        { "available" => false, "reason" => error.message }
+      end
+
+      HERDR_STATUS_TIMEOUT_SECONDS = 2
+
       # --- Worktrees --------------------------------------------------------
       #
       # herdr makes and removes run worktrees, wherever its own config puts
@@ -366,9 +379,18 @@ module Orchestrator
       end
       private :workspace_holds?
 
-      # A desktop notification on this machine. Best effort.
+      # A desktop notification on this machine, through herdr. Best effort:
+      # with no herdr there is none, and the report it was for is recorded
+      # all the same. The first miss is logged once; later ones are silent
+      # until a notification gets through again, so a machine without herdr
+      # does not log a line per report.
       def notify(title:, body: nil, sound: "done")
-        Herdr.notify(title:, body:, sound:)
+        if Herdr.notify(title:, body:, sound:)
+          @notify_failing = false
+        elsif !@notify_failing
+          @notify_failing = true
+          Rails.logger.info("[Runner::Local] herdr did not take a notification; none are shown until it does")
+        end
         nil
       end
 

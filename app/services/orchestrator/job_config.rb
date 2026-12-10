@@ -75,7 +75,8 @@ module Orchestrator
       timeout_minutes = integer!(timeout_minutes, "timeoutMinutes", 1..MAX_TIMEOUT_MINUTES)
       backend = SessionBackend.validate!(backend.presence || SessionBackend::DEFAULT)
       if backend == "process" && (mode != "interactive" || herdr_session.present?)
-        raise Invalid, "mode headless and herdrSession are for the herdr backend; a process-backend job is headless already"
+        raise Invalid, "mode headless and herdrSession need herdr, and a process-backend job has none: drop them (a " \
+          "process-backend job is headless already), or queue it with the herdr backend"
       end
       timeout_minutes ||= DEFAULT_HEADLESS_TIMEOUT_MINUTES if mode == "headless" || backend == "process"
       herdr_session = shared_herdr_session!(herdr_session, mode)

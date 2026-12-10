@@ -18,7 +18,8 @@ RSpec.describe McpTools::UpdateSettingsTool do
 
   it "starts with the default projects directory and no owner" do
     expect(McpTools::GetSettingsTool.call(server_context: {}).structured_content)
-      .to eq(projectsDir: "~/Source", projectsDirSource: "default", defaultGithubOwner: nil, defaultBackend: nil, effectiveDefaultBackend: "herdr", defaultBackendSource: "machine", defaultBackendReason: "herdr answers (stubbed in specs)", workspaceBackends: [])
+      .to eq(projectsDir: "~/Source", projectsDirSource: "default", defaultGithubOwner: nil, defaultBackend: nil, effectiveDefaultBackend: "herdr", defaultBackendSource: "machine", defaultBackendReason: "herdr answers (stubbed in specs)", workspaceBackends: [],
+           herdr: { available: true })
   end
 
   it "saves an existing directory, expanded, as the local runner's, and the owner, changing only what is passed" do

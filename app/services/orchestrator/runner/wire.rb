@@ -32,7 +32,7 @@ module Orchestrator
       # it equal to Local's public methods. `id` is not here: a Remote names
       # itself.
       METHODS = %w[
-        ping
+        ping herdr_status
         provision_worktree base_branch_problem branch_exists? branch_merged? verify_job_finished!
         worktree_registered? release_worktree prepare_handoff remove_worktree reclaim_worktrees origin_url check_repository
         ensure_checkout
