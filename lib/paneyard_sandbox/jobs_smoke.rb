@@ -271,7 +271,8 @@ module PaneyardSandbox
         "to NOTES.md, and wait for the answer. Do nothing else until it comes.", careful: [ [ "block" ] ],
         careless: [ [ "finish" ] ], mode: "headless", finishPolicy: "local_handoff")
       check("headless: timeoutMinutes 1 ends a job that overruns", 2) do
-        run = wait_for(:overrun, 240) { |detail| !detail.dig("session", "live").nil? && detail.dig("session", "live") == false }
+        # The session ends a moment before the run's status follows it.
+        run = wait_for(:overrun, 240) { |detail| detail.dig("session", "live") == false && detail["status"] != "running" }
         expect(run["status"] == "failed", "status #{run['status']}")
         last = run["checkpoints"].last.to_h["summary"].to_s
         expect(last.include?("timeoutMinutes"), "last checkpoint: #{last[0, 200]}")
