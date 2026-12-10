@@ -673,6 +673,7 @@ module PaneyardSandbox
         %w[claude codex].each do |cli|
           real = find(cli, @env["PANEYARD_SMOKE_#{cli.upcase}_BIN"]) or raise Failure, "no #{cli} on PATH"
           File.symlink(real, File.join(bin, cli))
+          (@versions ||= {})[cli] ||= Open3.capture2e(File.join(bin, cli), "--version").first.strip
         end
         return
       end
@@ -819,16 +820,10 @@ module PaneyardSandbox
         commit: (git(@app_root, "rev-parse", "HEAD") rescue nil),
         dirty: (!git(@app_root, "status", "--porcelain", "--untracked-files=no").empty? rescue nil),
         herdr: @herdr_bin && (Open3.capture2(@herdr_bin, "--version").first.strip rescue nil),
-        claude: @paid ? version("claude") : "stand-in (script/smoke_claude, script/fake_agent)",
-        codex: @paid ? version("codex") : "stand-in (script/fake_agent)",
+        claude: @paid ? @versions.to_h["claude"] : "stand-in (script/smoke_claude, script/fake_agent)",
+        codex: @paid ? @versions.to_h["codex"] : "stand-in (script/fake_agent)",
         ruby: RUBY_VERSION, host: Socket.gethostname, started_at: @started_at&.iso8601, finished_at: Time.now.utc.iso8601
       ))
-    end
-
-    def version(cli)
-      Open3.capture2(find(cli, @env["PANEYARD_SMOKE_#{cli.upcase}_BIN"]).to_s, "--version").first.strip
-    rescue SystemCallError
-      nil
     end
 
     public
