@@ -37,6 +37,17 @@ RSpec.describe PaneyardSandbox::JobsSmoke do
     expect(output).not_to include("PAID run")
   end
 
+  it "prints its usage for --help and refuses an unknown option, rather than taking either as the output directory" do
+    output, status = smoke_jobs("--help")
+    expect(status).to be_success
+    expect(output).to include("Usage: script/smoke_jobs")
+    expect(output).not_to include("dry run")
+
+    output, status = smoke_jobs("--bogus")
+    expect(status).not_to be_success
+    expect(output).to include("unknown option --bogus")
+  end
+
   it "refuses --careless and --calibrate with --paid" do
     output, status = smoke_jobs("--paid", "--careless", "--estimate")
 

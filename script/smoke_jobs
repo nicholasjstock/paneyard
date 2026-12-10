@@ -32,6 +32,10 @@ require_relative "../lib/paneyard_sandbox/jobs_smoke"
 
 APP_ROOT = File.expand_path("..", __dir__)
 args = ARGV.dup
+if (args & %w[-h --help help]).any?
+  puts File.readlines(__FILE__).drop(1).take_while { |line| line.start_with?("#") }.map { |line| line.sub(/\A# ?/, "") }
+  exit 0
+end
 flag = ->(name) { !args.delete(name).nil? }
 option = lambda do |name|
   index = args.index(name) or return nil
@@ -47,6 +51,7 @@ max_usd = Float(option.call("--max-usd") || "10")
 groups_arg = option.call("--groups")
 out_dir = option.call("--out") || args.shift
 abort("smoke_jobs: unexpected arguments #{args.join(' ')}") if args.any?
+abort("smoke_jobs: unknown option #{out_dir} (see --help)") if out_dir&.start_with?("-")
 groups = groups_arg ? groups_arg.split(",").map { |g| Integer(g) } : PaneyardSandbox::JobsSmoke::GROUPS.keys
 abort("smoke_jobs: groups are #{PaneyardSandbox::JobsSmoke::GROUPS.keys.join(',')}") unless (groups - PaneyardSandbox::JobsSmoke::GROUPS.keys).empty?
 abort("smoke_jobs: --careless and --calibrate are dry-run only") if paid && (careless || calibrate)
