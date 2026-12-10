@@ -134,6 +134,11 @@ as `session.usage`:
 - codex: no cost (codex reports none); tokens are the sum of each
   `turn.completed`'s `usage` (`cached_input_tokens` as `cache_read_input_tokens`).
 
+`refresh!` runs when the reconciler looks (every 30 s) or a message is sent, so
+the usage is also read once more when a session ends or is taken over
+(`RunSessionRunner.keep_usage!`), after its CLI is stopped: a job that ends
+itself between two looks still has its whole cost.
+
 A reopened run's new session starts a new process, so cost is per session; a
 run's cost is the sum of its sessions'. Both readings of claude's fields are
 taken from its stream-json format and were checked against the fake agent

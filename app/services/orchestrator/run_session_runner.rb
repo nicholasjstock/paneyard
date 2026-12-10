@@ -214,6 +214,22 @@ module Orchestrator
       nil
     end
 
+    # Reads a process-backend session's cost and tokens one last time, once
+    # its CLI is stopped and its stream is final. refresh! records usage only
+    # when the reconciler (every 30 s) or a message looks at the session, so
+    # without this a job that ends itself between two looks keeps the usage of
+    # the last look: nothing at all for a short job, and never its last turns.
+    # A herdr session reports none, and is not asked. Best effort, like
+    # keep_last_screen!.
+    def keep_usage!(session)
+      return unless session.run.process_backend? && !session.pane_gone?
+
+      usage = runner_for(session).agent_state(session.herdr_pane_id)&.fetch("usage", nil)
+      session.update!(usage:) if usage.present?
+    rescue StandardError => error
+      Rails.logger.warn("[RunSessionRunner] could not keep the usage of #{session.herdr_pane_id}: #{error.message}")
+    end
+
     # Has the runner copy the CLI's own conversation transcripts from this
     # session's worktree (Runner::Transcripts) once the CLI is stopped, so
     # they are final, and records the copies. Every ending goes through here:
@@ -351,6 +367,7 @@ module Orchestrator
     def finish!(session, outcome:, result: nil, close_workspace: true)
       keep_last_screen!(session)
       kill_process(session)
+      keep_usage!(session)
       close_herdr_workspace(session) if close_workspace
       keep_transcripts!(session)
       # ended_at is what actually frees the slot; status is only descriptive,
@@ -457,6 +474,7 @@ module Orchestrator
 
       keep_last_screen!(session)
       taken = runner_for(session).take_over_session(session.herdr_pane_id)
+      keep_usage!(session)
       session.update!(taken_over_at: Time.current, agent_status: "idle", cli_session_id: taken["cli_session_id"], last_seen_at: Time.current)
       taken
     end

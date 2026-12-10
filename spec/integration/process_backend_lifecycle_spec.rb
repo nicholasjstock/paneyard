@@ -90,6 +90,21 @@ RSpec.describe "a process-backend run's lifecycle", type: :request do
     expect(Orchestrator::RunConcurrency.in_flight).to eq(0)
   end
 
+  it "keeps the usage of a session that ends before anything looked at it" do
+    run = queue_process("End before the reconciler's next look")
+    session = run.live_session
+    # The first turn is over in the stream, and nothing has refreshed the session.
+    expect(wait_for { transcript(session).include?("fake agent read:") && Orchestrator::Runner.for(run).agent_state(session.herdr_pane_id)&.dig("usage", "turns") == 1 }).to be(true)
+    expect(session.reload.usage).to be_blank
+
+    Orchestrator::SessionClose.call(run)
+
+    expect(session.reload).to be_ended
+    expect(session.usage).to include("cost_usd" => 0.0125, "turns" => 1, "input_tokens" => 1000)
+    detail = mcp_call("/mcp/admin", "get_run", runId: run.run_id, workspace: workspace.name)
+    expect(detail.dig("session", "usage")).to include("costUsd" => 0.0125)
+  end
+
   it "survives a restart: a new runner finds the session again from its files and pid" do
     run = queue_process("Keep going across a restart")
     session = run.live_session
