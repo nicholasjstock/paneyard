@@ -214,7 +214,7 @@ module Orchestrator
 
           unless alive?(pid)
             raise LaunchError, "the #{spec.fetch(:driver)} process for run #{spec.fetch(:run_id)} exited before it started a " \
-              "session#{parsed[:exit_status] ? " (status #{parsed[:exit_status]})" : ''}. Its stderr:\n#{tail(File.join(dir, 'stderr.log'), 40)}"
+              "session#{parsed[:exit_status] ? " (status #{parsed[:exit_status]})" : ''}. #{why_it_ended(dir)}"
           end
           # Still running without a session id: trust it, as the herdr
           # backend trusts a CLI that is up.
@@ -460,14 +460,26 @@ module Orchestrator
       end
 
       # The operator's own environment, without Paneyard's (HerdrSessions
-      # .session_env, as a headless herdr session gets). The fake agent keeps
-      # its conversations beside the sessions.
+      # .session_env, as a headless herdr session gets), and with the PATH
+      # their shell has (ShellPath): a herdr pane starts in that shell, but
+      # the CLI here is started directly, and the daemon's own PATH need not
+      # hold it. The fake agent keeps its conversations beside the sessions.
       def environment(runtime_root)
         env = HerdrSessions.session_env
+        env["PATH"] = ShellPath.for(env) unless configured_agent
         env["FAKE_AGENT_CONVERSATIONS_DIR"] ||= ENV["FAKE_AGENT_CONVERSATIONS_DIR"].presence ||
           File.join(runtime_root.to_s, "fake-agent-conversations") if configured_agent
         env["FAKE_AGENT_WORK_SECONDS"] ||= ENV["FAKE_AGENT_WORK_SECONDS"] if ENV["FAKE_AGENT_WORK_SECONDS"]
         env
+      end
+
+      # What the CLI said on stderr, or, when it never got that far (it could
+      # not be started at all), what its supervisor said.
+      def why_it_ended(dir)
+        said = tail(File.join(dir, "stderr.log"), 40)
+        return "Its stderr:\n#{said}" if said.strip.present? && said != "(none)"
+
+        "It wrote nothing to stderr; its supervisor said:\n#{tail(File.join(dir, 'supervisor.log'), 12)}"
       end
 
       def tail(path, lines)
