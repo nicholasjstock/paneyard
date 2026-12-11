@@ -36,7 +36,10 @@ module PaneyardPlugin
                      start Paneyard at every login: a systemd user unit (Linux) or a
                      launchd agent (macOS) that runs `paneyard start`
         url          print the daemon's base URL
-        attach RUN   take over a process-backend job: stop its headless agent and resume
+        attach RUN   watch a process-backend job live (transcript, status, reports) without
+                     stopping it; a line typed is sent to the job, /takeover takes it over,
+                     ctrl+c detaches and leaves it running
+        takeover RUN take over a process-backend job: stop its headless agent and resume
                      its conversation interactively in this terminal
         mcp-url      print /mcp/admin's URL (and show it as a herdr notification)
         menu-ui | queue-ui | runs-ui | lobby-ui | project-ui | report-ui | close-ui | layout-ui | setup-ui | mcp-ui
@@ -47,13 +50,17 @@ module PaneyardPlugin
       new(env:).call(argv)
     end
 
-    def initialize(env: ENV, out: $stdout, input: $stdin, exec: nil)
+    # How often `paneyard attach` reads the job again.
+    ATTACH_POLL_SECONDS = 1.0
+
+    def initialize(env: ENV, out: $stdout, input: $stdin, exec: nil, poll_seconds: ATTACH_POLL_SECONDS)
       @env = env
       @out = out
       @in = input
       @paths = Paths.new(env:)
-      # How attach hands this terminal to the resumed CLI (specs replace it).
+      # How takeover hands this terminal to the resumed CLI (specs replace it).
       @exec = exec || ->(cwd, command, args) { Dir.chdir(cwd) { Kernel.exec(command, *args) } }
+      @poll_seconds = poll_seconds
     end
 
     def call(argv)
@@ -65,6 +72,7 @@ module PaneyardPlugin
       when "status" then status
       when "url" then puts(base_url)
       when "attach" then attach(argv[1])
+      when "takeover" then takeover(argv[1])
       when "mcp-url" then mcp_url
       when "menu-ui" then interactive { menu_ui }
       when "queue-ui" then interactive { queue_ui }
@@ -100,21 +108,49 @@ module PaneyardPlugin
       announce(result)
     end
 
-    # `paneyard attach <run>`: take a process-backend job over in this
-    # terminal. take_over_session stops its headless process and answers with
-    # the interactive command that resumes its conversation (claude --resume,
-    # codex resume), run here in the job's worktree. The job's session stays
-    # open, marked as taken over, until it is closed as usual.
+    # `paneyard attach <run>`: a live view of a process-backend job that
+    # leaves it running. Everything comes through get_run (transcriptFrom:
+    # the transcript by position, so a job on a remote runner works too):
+    # new transcript lines, the agent's status as it changes, and each new
+    # report. A line typed is sent with send_session_message, as the job's
+    # next input; /takeover is `paneyard takeover`; ctrl+c or ctrl+d
+    # detaches. A herdr-backend job is taken over as before (take_over_session
+    # says to attach to it with herdr).
     def attach(run_id)
       raise Error, "usage: paneyard attach <run-id>" if run_id.to_s.strip.empty?
 
       client = connect!
+      workspace = live_run_workspace(client, run_id)
+      run = client.run(run_id, workspace:)
+      return take_over!(client, run_id, workspace) unless run["backend"] == "process"
+
+      AttachView.new(client:, run_id:, workspace:, input: @in, out: @out, poll_seconds: @poll_seconds,
+        take_over: -> { take_over!(client, run_id, workspace) }).call
+    end
+
+    # `paneyard takeover <run>`: take a process-backend job over in this
+    # terminal. take_over_session stops its headless process and answers with
+    # the interactive command that resumes its conversation (claude --resume,
+    # codex resume), run here in the job's worktree. The job's session stays
+    # open, marked as taken over, until it is closed as usual.
+    def takeover(run_id)
+      raise Error, "usage: paneyard takeover <run-id>" if run_id.to_s.strip.empty?
+
+      client = connect!
+      take_over!(client, run_id, live_run_workspace(client, run_id))
+    end
+
+    def live_run_workspace(client, run_id)
       workspace = client.runs(include_finished: false, limit: 200).find do |_workspace, listed|
         Array(listed["runs"]).any? { |run| run["runId"] == run_id }
       end&.first
       raise Error, "no live job #{run_id}" unless workspace
 
-      taken = client.take_over(run_id, workspace: workspace.fetch("name"))
+      workspace.fetch("name")
+    end
+
+    def take_over!(client, run_id, workspace)
+      taken = client.take_over(run_id, workspace:)
       cwd = taken.fetch("cwd")
       cwd = remote.to_local(cwd) if remote && !File.directory?(cwd)
       command = [ taken.fetch("command"), *taken.fetch("args") ]

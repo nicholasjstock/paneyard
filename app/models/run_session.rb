@@ -73,7 +73,7 @@ class RunSession < ApplicationRecord
   end
 
   # The operator took this process-backend session over in their own
-  # terminal (`paneyard attach`): its process was stopped on purpose, and the
+  # terminal (`paneyard takeover`): its process was stopped on purpose, and the
   # session stays open until they close it.
   def taken_over?
     taken_over_at.present?

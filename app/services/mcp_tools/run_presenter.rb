@@ -146,9 +146,21 @@ module McpTools
         # A process-backend session's cost and tokens so far, from its
         # stream: cost_usd (claude only), input/output/cache tokens, turns.
         usage: session.usage.presence,
-        # When the operator took it over (`paneyard attach`).
+        # When the operator took it over (`paneyard takeover`).
         taken_over_at: session.taken_over_at&.iso8601
       }.compact
+    end
+
+    # get_run's transcriptFrom: the live session's transcript from that
+    # position on, with the position to ask for next and what the agent is
+    # doing now (Runner::Process.transcript), for `paneyard attach`.
+    def transcript(run, from:)
+      session = run.live_session
+      return unless run.process_backend? && session && !session.pane_gone?
+
+      Orchestrator::RunSessionRunner.transcript(session, from:)
+    rescue Orchestrator::Runner::Error
+      nil
     end
 
     def transcript_tail(run)
@@ -166,7 +178,10 @@ module McpTools
     def attach(session, run)
       if run.process_backend? && session.live? && !session.taken_over?
         return { command: "paneyard attach #{run.run_id}", runner: run.runner&.name,
-                 note: "Stops the headless process and resumes its conversation interactively in your terminal." }
+                 detach: "ctrl+c detaches and leaves the job running",
+                 note: "Follows its transcript, status and reports live without stopping it; a line typed there is " \
+                   "sent to the job (send_session_message). `paneyard takeover #{run.run_id}` (or /takeover there) stops " \
+                   "the headless process and resumes its conversation interactively in your terminal." }
       end
       return unless session.headless? && session.live?
 

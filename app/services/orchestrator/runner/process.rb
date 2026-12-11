@@ -259,9 +259,32 @@ module Orchestrator
         dir = session_dir(runtime_root, id)
         return nil unless File.directory?(dir)
 
-        rendered = Dir.glob(File.join(dir, "events*.jsonl")).sort_by { |path| path.end_with?("events.jsonl") ? 1 : 0 }
+        rendered_lines(dir).last(lines).join("\n")
+      end
+
+      TRANSCRIPT_LINES_PER_READ = 500
+
+      # `paneyard attach`'s live view: the transcript's rendered lines from
+      # position `from` on (a negative `from` is the last -from lines), at
+      # most TRANSCRIPT_LINES_PER_READ, with the position to read from next
+      # and what the agent is doing now. The rendering only ever grows at the
+      # end (a retired attempt's stream sorts before the live one), so a
+      # position stays valid for the session's life.
+      def transcript(runtime_root, id, from:)
+        dir = session_dir(runtime_root, id)
+        return nil unless File.directory?(dir)
+
+        rendered = rendered_lines(dir)
+        from = from.to_i.negative? ? [ rendered.size + from.to_i, 0 ].max : [ from.to_i, rendered.size ].min
+        lines = rendered[from, TRANSCRIPT_LINES_PER_READ] || []
+        current = state(runtime_root, id)
+        { "from" => from, "next" => from + lines.size, "lines" => lines, "agent_status" => current["agent_status"],
+          "exited" => !read_events(dir)[:exit_status].nil? }
+      end
+
+      def rendered_lines(dir)
+        Dir.glob(File.join(dir, "events*.jsonl")).sort_by { |path| [ path.end_with?("events.jsonl") ? 1 : 0, path ] }
           .flat_map { |path| File.foreach(path).flat_map { |line| render(line) } }
-        rendered.last(lines).join("\n")
       end
 
       # Stops the session's process group, if it still runs. The session
@@ -272,7 +295,7 @@ module Orchestrator
         nil
       end
 
-      # `paneyard attach`: stops the session's process and answers with the
+      # `paneyard takeover`: stops the session's process and answers with the
       # interactive command that resumes its conversation, for the operator
       # to run in their own terminal: { "cwd", "command", "args",
       # "cli_session_id" }. The capability stays valid while the run's

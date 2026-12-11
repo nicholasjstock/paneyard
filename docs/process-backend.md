@@ -59,8 +59,9 @@ Not offered, and why:
   extra processes (a dev server) would be a new feature, not a replacement.
 - **Watching the live TUI and typing into it.** A headless CLI has an event
   stream, not a screen. The operator reads the transcript tail and reports,
-  sends input with `send_session_message`, or takes the session over
-  interactively with `paneyard attach` (below).
+  sends input with `send_session_message`, follows it live and types to it
+  with `paneyard attach`, or takes the session over interactively with
+  `paneyard takeover` (below).
 - **Moving a run to another runner** (`move_run`) is refused for a
   process-backend run, as it is for a headless herdr run: neither has been
   built for it yet.
@@ -215,7 +216,7 @@ refused on an unknown).
 is "<feature> needs herdr, and herdr is not reachable on <this machine |
 runner X> (<reason>). <what to do instead>", always ending with what works
 without herdr: `backend process`, `get_run`'s `transcriptTail`,
-`send_session_message`, `paneyard attach`):
+`send_session_message`, `paneyard attach`, `paneyard takeover`):
 
 - `open_lobby`: a lobby is a herdr workspace on the local checkout.
 - `update_workspace_layout`: a layout is panes in a herdr workspace; nothing
@@ -255,9 +256,35 @@ that are not there, or never seeing ones that came back; and the herdr plugin
 calls `open_lobby` and `update_workspace_layout` by name. A refusal that names
 the reason and the alternative tells the client more than a missing tool.
 
-## Taking a session over: `paneyard attach <run>`
+## Watching a session: `paneyard attach <run>`
 
 `bin/paneyard attach <run>` (the plugin CLI, also `bin/herdr-plugin attach`)
+is the everyday way to look at a process-backend job, and it leaves the job
+running. It shows the last lines of the job's transcript, rendered as
+`transcriptTail` is (`Runner::Process.snapshot`), and keeps following it,
+with the agent's status (working, idle, finished) when it changes and each
+new report -- `report_idle`, and the `blocked` report a `permission_prompt`
+makes -- inline as it arrives (`PaneyardPlugin::AttachView`).
+
+It reads only through Paneyard's API, so a job on a remote runner works the
+same: `get_run` with `transcriptFrom` (0 for the start, a previous answer's
+`transcript.next`, or negative for the last that many lines) answers
+`transcript: {from, next, lines, agentStatus, exited}`, from the runner's
+`transcript` call (`Runner::Process.transcript`, at most 500 lines a read).
+The rendering only grows at its end -- a retired attempt's stream sorts
+before the live one -- so a position stays good for the session's life.
+
+A line typed in the view goes to the job with `send_session_message`, as
+its next input. While the agent is mid-turn the input waits in the session's
+inbox; the view says it is queued, and says so again when the transcript
+shows the agent picking it up. Ctrl-C (or ctrl-d) detaches; the job keeps
+running untouched. A herdr-backend job has a pane to watch instead, and
+`attach` does for it what it always did (`take_over_session`, which says to
+attach with herdr).
+
+## Taking a session over: `paneyard takeover <run>`
+
+`bin/paneyard takeover <run>`, or `/takeover` typed in the attach view,
 calls the admin-only `take_over_session` tool: the runner stops the session's
 process group and answers with the interactive command that resumes the same
 conversation -- `claude --resume <id> ...` or `codex resume <thread> ...`, built
@@ -281,6 +308,12 @@ No check runs a real model.
   cost, send message, a fresh runner finding a live session (restart), reopen
   with `--resume`, the fresh-start fallback, take-over, the permission prompt,
   a crash, codex, and how the backend is chosen.
+- `spec/integration/process_backend_attach_spec.rb`: `paneyard attach`
+  against the fake agent, through the app's own `/mcp/admin` -- it follows
+  the transcript, status and a report without stopping the process (never
+  taken over), a line typed mid-turn is queued, delivered through the inbox
+  and shown picked up, ctrl+c leaves the job running, and `/takeover` and
+  `paneyard takeover` take it over; `get_run`'s `transcriptFrom`.
 - `spec/integration/without_herdr_spec.rb`: `bin/paneyard start`, `status`,
   `setup --yes` (against stub claude and codex CLIs) and `stop`, with herdr
   absent from PATH and a scratch HOME, and a job that names no backend

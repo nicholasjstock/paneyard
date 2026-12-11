@@ -300,6 +300,13 @@ module Orchestrator
         nil
       end
 
+      # A process-backend session's transcript from a position on
+      # (Process.transcript), for `paneyard attach`; nil for a herdr session,
+      # which has a pane to look at instead.
+      def transcript(pane_id, from:)
+        Process.transcript(runtime_root, pane_id, from:) if Process.own?(pane_id)
+      end
+
       def process_alive?(pid)
         ::Process.kill(0, pid)
         true
@@ -361,7 +368,7 @@ module Orchestrator
       end
 
       # The operator taking a process-backend session over in their own
-      # terminal (`paneyard attach`): stops its process and returns the
+      # terminal (`paneyard takeover`): stops its process and returns the
       # interactive command that resumes its conversation there, { "cwd",
       # "command", "args", "cli_session_id" }. A herdr session is attached
       # with herdr instead.

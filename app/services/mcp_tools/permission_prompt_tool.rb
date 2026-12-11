@@ -6,7 +6,7 @@ module McpTools
   # (Orchestrator::RunIdleReport), so the operator sees it with the run's
   # other reports and is notified, and the agent is denied for now and told
   # to stop: the operator's answer arrives as its next message
-  # (send_session_message), or they take the session over (`paneyard attach`).
+  # (send_session_message), or they take the session over (`paneyard takeover`).
   #
   # The answer is claude's permission-prompt-tool contract: a JSON text
   # `{"behavior": "allow"|"deny", ...}`. It never allows: granting a
@@ -36,8 +36,9 @@ module McpTools
 
       summary = "**Permission needed:** the agent wants to use `#{tool_name}`, which needs your approval.\n\n" \
         "```json\n#{JSON.pretty_generate(input || {}).truncate(4000)}\n```\n\n" \
-        "Paneyard denied it for now. Answer with send_session_message (allow it, or say what to do instead), or take " \
-        "the session over with `paneyard attach #{session.run.run_id}`."
+        "Paneyard denied it for now. Answer with send_session_message or from `paneyard attach " \
+        "#{session.run.run_id}` (allow it, or say what to do instead), or take the session over with `paneyard takeover " \
+        "#{session.run.run_id}`."
       Orchestrator::RunIdleReport.call(run: session.run, session:, outcome: "blocked", summary:)
       MCP::Tool::Response.new([ { type: "text", text: JSON.generate("behavior" => "deny", "message" => DENIAL) } ])
     rescue ArgumentError => error
