@@ -126,6 +126,28 @@ module PaneyardSandbox
       start_fake_herdr!(log) if @fake_herdr
       start_remote_runner!(log) if @remote_runner
 
+      @state = @state.merge("port" => port, "storage_dir" => storage_dir, "modes" => modes)
+      start_app!(log, timeout:)
+      self
+    rescue StandardError
+      stop!
+      raise
+    end
+
+    # Stops this instance's bin/production alone and starts it again on the
+    # same port and database, as `bin/service restart` does for the real one,
+    # leaving its fake herdr, remote runner and any detached session processes
+    # (the process backend's) running.
+    def restart_app!(timeout: 120, grace: 15)
+      pid = @state.fetch("pid")
+      signal(pid, "TERM")
+      deadline = Time.now + grace
+      sleep 0.1 while alive?(pid) && Time.now < deadline
+      signal(pid, "KILL") if alive?(pid)
+      start_app!(File.open(log_path, "a"), timeout:)
+    end
+
+    def start_app!(log, timeout:)
       pid = Process.spawn(
         # Loopback only: rails server in production otherwise listens on
         # 0.0.0.0, and /mcp/admin has no auth.
@@ -133,14 +155,10 @@ module PaneyardSandbox
         chdir: app_root, pgroup: true, out: log, err: log, in: File::NULL
       )
       Process.detach(pid)
-      @state = @state.merge("pid" => pid, "port" => port, "storage_dir" => storage_dir, "modes" => modes)
+      @state = @state.merge("pid" => pid)
       File.write(state_path, JSON.pretty_generate(@state))
 
       wait_for("#{url}/up", timeout:) { raise_dead!(pid, "bin/production") || up? }
-      self
-    rescue StandardError
-      stop!
-      raise
     end
 
     def start_fake_herdr!(log, socket: herdr_socket_path, key: "herdr_pid")

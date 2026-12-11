@@ -108,12 +108,7 @@ module Orchestrator
       # A lobby's codex (mcp_endpoint "admin") gets /mcp/admin and no
       # http_headers override at all: that endpoint takes no credentials.
       def codex_args(root_dir:, mcp_url:, capability_token:, model:, resume_session_id: nil, mcp_endpoint: "run")
-        config_args = [
-          %(mcp_servers.paneyard.url=#{"#{mcp_url}/#{mcp_endpoint}".to_json}),
-          *(mcp_endpoint == "run" ? [ %(mcp_servers.paneyard.http_headers={Authorization=#{"Bearer #{capability_token}".to_json}}) ] : []),
-          %(mcp_servers.paneyard.default_tools_approval_mode="approve"),
-          "check_for_update_on_startup=false"
-        ].flat_map { |override| [ "-c", override ] }
+        config_args = codex_config_args(mcp_url:, capability_token:, mcp_endpoint:)
         sandbox_args = [ "-s", "danger-full-access" ]
 
         if resume_session_id
@@ -121,6 +116,46 @@ module Orchestrator
         else
           [ *model_args("--model", model), *sandbox_args, *config_args, "-C", root_dir ]
         end
+      end
+
+      def codex_config_args(mcp_url:, capability_token:, mcp_endpoint: "run")
+        [
+          %(mcp_servers.paneyard.url=#{"#{mcp_url}/#{mcp_endpoint}".to_json}),
+          *(mcp_endpoint == "run" ? [ %(mcp_servers.paneyard.http_headers={Authorization=#{"Bearer #{capability_token}".to_json}}) ] : []),
+          %(mcp_servers.paneyard.default_tools_approval_mode="approve"),
+          "check_for_update_on_startup=false"
+        ].flat_map { |override| [ "-c", override ] }
+      end
+
+      # The process backend's headless claude (Runner::Process): the same
+      # flags as claude_args, in print mode with stream-json both ways, so
+      # the stream carries the session id, status and cost, and more input
+      # can follow on stdin (send_session_message). --verbose is required by
+      # claude for stream-json output in print mode. A permission the agent
+      # still needs goes to Paneyard's permission_prompt tool on /mcp/run
+      # (McpTools::PermissionPromptTool) instead of an interactive prompt
+      # nobody would see. Not run against a real model in Paneyard's checks.
+      def headless_claude_args(root_dir:, mcp_config_path:, model:, resume_session_id: nil)
+        [
+          "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+          *claude_args(root_dir:, mcp_config_path:, model:, resume_session_id:),
+          "--permission-prompt-tool", PERMISSION_PROMPT_TOOL
+        ]
+      end
+
+      # The tool name claude sees for McpTools::PermissionPromptTool on the
+      # paneyard MCP server.
+      PERMISSION_PROMPT_TOOL = "mcp__paneyard__permission_prompt".freeze
+
+      # The process backend's `codex exec --json`, up to where each turn's
+      # process differs (`-C <root>` the first time, `resume <thread>` after;
+      # script/process_session adds that and `-` for the input on stdin).
+      # Options go before `resume`, which takes no -s of its own (codex
+      # 0.171 `codex exec resume --help`). In exec mode codex never asks for
+      # approval: with -s danger-full-access there is nothing to ask, and
+      # there is no hook to send a question anywhere (docs/process-backend.md).
+      def headless_codex_args(mcp_url:, capability_token:, model:)
+        [ "exec", "--json", *model_args("--model", model), "-s", "danger-full-access", *codex_config_args(mcp_url:, capability_token:) ]
       end
 
       # No model means the CLI's own configured default: leave the flag out.

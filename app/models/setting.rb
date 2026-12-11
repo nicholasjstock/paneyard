@@ -9,8 +9,11 @@
 #   default_github_owner  the GitHub user or organization create_workspace
 #                         creates or clones repositories under when it is
 #                         given no owner (else the gh user)
+#   default_backend       the session backend a run gets when neither it nor
+#                         its workspace names one (else herdr;
+#                         Orchestrator::SessionBackend)
 class Setting < ApplicationRecord
-  KEYS = %w[default_github_owner].freeze
+  KEYS = %w[default_github_owner default_backend].freeze
 
   validates :key, presence: true, uniqueness: true, inclusion: { in: KEYS }
 

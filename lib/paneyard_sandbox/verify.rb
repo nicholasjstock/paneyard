@@ -15,7 +15,8 @@ module PaneyardSandbox
 
     Scenario = Struct.new(:name, :directive, :run_id, keyword_init: true)
 
-    ADMIN_TOOLS = %w[queue_run list_runs get_run list_workspaces close_session cancel_run register_runner register_workspace move_run].freeze
+    ADMIN_TOOLS = %w[queue_run list_runs get_run list_workspaces close_session cancel_run register_runner register_workspace move_run
+                     take_over_session send_session_message].freeze
 
     # remote_runner: the name of a runner-only process the instance started
     # and registered (Instance#register_remote_runner!), to run a session on
@@ -49,6 +50,9 @@ module PaneyardSandbox
       step(finalized.name) { verify_finalization(finalized) }
       pushed = queue("job_finished: explicit push-and-end without a merge", "done")
       step(pushed.name) { verify_finalization(pushed, pushed: true) }
+      step("process backend: no herdr, reports, cost, permission prompt, survives a restart, taken over, closed") do
+        verify_process_backend
+      end
       if @remote_runner
         step("remote runner: launched there, reports here over HTTP, closed, worktree reclaimed there") { verify_remote }
         moving = queue("move_run: a dirty run moved to the remote runner, reopened there, both worktrees kept", "dirty")
@@ -169,6 +173,72 @@ module PaneyardSandbox
       else
         expect(File.exist?(File.join(repository, file)), "merged operator checkout file missing")
       end
+    end
+
+    # A run on the process backend (docs/process-backend.md): the fake agent
+    # as a headless `claude -p` speaking stream-json, in a detached process
+    # with no herdr pane. It reports over real HTTP; its cost comes from its
+    # stream; a permission it asks for through claude's
+    # --permission-prompt-tool reaches /mcp/run's permission_prompt and
+    # becomes a blocked report; this instance's bin/production is restarted
+    # under it and the session goes on; the operator takes it over
+    # (`paneyard takeover`) and closes it.
+    def verify_process_backend
+      result = @admin.call_tool("queue_run", task: "Sandbox verify (process backend) [fake-agent: done]", workspace: @workspace,
+        backend: "process")
+      scenario = Scenario.new(name: "process", directive: "done", run_id: result.fetch("runId"))
+      run = wait_for_run(scenario) { |detail| detail["checkpoints"]&.any? || detail["status"] == "failed" }
+      expect(run["status"] == "awaiting_review", "status #{run['status']}: #{run['launchError']}")
+      expect(run["backend"] == "process" && run.dig("session", "pane").to_s.start_with?("process//"), "session #{run['session']}")
+      expect(run["worktree"].to_s.include?("/.paneyard-worktrees/"), "worktree #{run['worktree']} is not a plain git one")
+      expect(run["transcriptTail"].to_s.include?("report_idle done"), "transcript tail #{run['transcriptTail'].inspect}")
+
+      # Recorded by the recurring reconcile (every 30 seconds).
+      run = wait_for_run(scenario, timeout: @timeout + 45) { |detail| detail.dig("session", "usage", "costUsd") }
+      @out.puts("    usage: #{JSON.generate(run.dig('session', 'usage'))}")
+
+      message(scenario, "[fake-agent: approval] Delete the build directory")
+      run = wait_for_run(scenario) { |detail| detail["checkpoints"].to_a.size >= 2 }
+      expect(run["checkpoints"].last["outcome"] == "blocked" && run["checkpoints"].last["summary"].to_s.include?("Permission needed"),
+        "permission prompt report #{run['checkpoints'].last}")
+
+      pid = session_pid(scenario)
+      @instance.restart_app!
+      expect(Process.getpgid(pid) == pid, "session process #{pid} did not survive the restart")
+      message(scenario, "[fake-agent: done] Carry on after the restart")
+      run = wait_for_run(scenario) { |detail| detail["checkpoints"].to_a.size >= 3 }
+      expect(run["checkpoints"].last["outcome"] == "done", "after the restart: #{run['checkpoints'].last}")
+
+      taken = @admin.call_tool("take_over_session", runId: scenario.run_id, workspace: @workspace)
+      expect(taken["command"] == "claude" && taken["args"].include?("--resume") && taken["args"].include?(taken["cliSessionId"]),
+        "take_over_session answered #{JSON.generate(taken)[0, 400]}")
+      expect(!alive?(pid), "session process #{pid} still running after the take-over")
+      run = wait_for_run(scenario) { |detail| detail.dig("session", "takenOverAt") }
+      expect(run.dig("session", "live"), "a taken-over session was ended")
+    ensure
+      if scenario
+        close(scenario)
+        run = wait_for_run(scenario) { |detail| detail["status"] == "completed" }
+        expect(!File.directory?(run["worktree"]), "clean worktree #{run['worktree']} was not reclaimed")
+      end
+    end
+
+    def message(scenario, text)
+      sent = @admin.call_tool("send_session_message", runId: scenario.run_id, workspace: @workspace, message: text)
+      expect(sent["submitted"], "send_session_message answered #{JSON.generate(sent)[0, 400]}")
+    end
+
+    def session_pid(scenario)
+      output, ok = @instance.run("bin/rails", "runner", "puts Run.find_by!(run_id: #{scenario.run_id.inspect}).live_session.pid")
+      expect(ok, "could not read the session's pid: #{output.lines.last(3).join}")
+      Integer(output.lines.last.strip)
+    end
+
+    def alive?(pid)
+      Process.kill(0, pid)
+      true
+    rescue Errno::ESRCH
+      false
     end
 
     def git(path, *arguments)

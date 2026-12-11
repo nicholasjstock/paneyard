@@ -473,4 +473,81 @@ RSpec.describe Orchestrator::Runner::SessionLauncher do
       expect { described_class.deliver_prompt("w1:p1", "the task", run_id: "run-1") }.to raise_error(herdr::Unreachable, /not running/)
     end
   end
+
+  describe ".wait_for_available_shell!" do
+    let(:herdr) { Orchestrator::Runner::Herdr }
+    let(:idle) { { "shell_pid" => 100, "foreground_processes" => [ { "pid" => 100, "name" => "zsh" } ] } }
+    let(:busy) do
+      { "shell_pid" => 100, "foreground_processes" => [
+        { "pid" => 301, "name" => "bash", "argv" => [ "bash", "/home/op/.pyenv/libexec/pyenv-rehash" ] },
+        { "pid" => 302, "name" => "starship", "argv" => [ "starship", "init", "zsh", "--print-full-init", "x" * 200 ] }
+      ] }
+    end
+
+    # Each sample takes one poll interval of a clock the example controls.
+    before do
+      now = 0.0
+      allow(described_class).to receive(:monotonic_now) { now }
+      allow(described_class).to receive(:sleep) { |seconds| now += seconds }
+      allow(Rails.logger).to receive(:warn)
+    end
+
+    def samples(*answers)
+      queue = answers.dup
+      allow(herdr).to receive(:pane_process_info).with("w1:p1") do
+        answer = queue.size > 1 ? queue.shift : queue.first
+        raise answer if answer.is_a?(Exception)
+
+        answer
+      end
+    end
+
+    def wait! = described_class.wait_for_available_shell!("w1:p1")
+
+    it "waits out a shell startup that takes far longer than the old 20 s" do
+      samples(*Array.new(4 * 60, busy), idle) # 60 s busy
+
+      expect(wait!).to be(true)
+      expect(Rails.logger).to have_received(:warn).with(/pane w1:p1 took 60\.\d s to settle/)
+    end
+
+    it "logs nothing for a shell that settles quickly" do
+      samples(busy, idle)
+
+      expect(wait!).to be(true)
+      expect(Rails.logger).not_to have_received(:warn)
+    end
+
+    it "still needs consecutive idle samples: an idle gap between rc files does not count" do
+      samples(idle, busy, idle, idle, busy, idle)
+
+      expect(wait!).to be(true)
+      expect(herdr).to have_received(:pane_process_info).exactly(8).times
+    end
+
+    it "gives up at the deadline and names what held the pane, truncated" do
+      samples(busy)
+
+      expect { wait! }.to raise_error(Orchestrator::Runner::LaunchError) { |error|
+        expect(error.message).to start_with("pane w1:p1 never settled at an idle shell prompt in 90 s; " \
+          "foreground: bash /home/op/.pyenv/libexec/pyenv-rehash, starship init zsh --print-full-init xxx")
+        expect(error.message.length).to be < 300
+        expect(error.message).to end_with("...")
+      }
+      expect(herdr).to have_received(:pane_process_info).exactly(361).times
+    end
+
+    it "falls back to the process name when herdr gives no argv" do
+      samples({ "shell_pid" => 100, "foreground_processes" => [ { "pid" => 301, "name" => "compinit" } ] })
+
+      expect { wait! }.to raise_error(Orchestrator::Runner::LaunchError, /in 90 s; foreground: compinit\z/)
+    end
+
+    it "says so when pane.process_info itself kept failing" do
+      samples(herdr::Error.new("pane not found"))
+
+      expect { wait! }.to raise_error(Orchestrator::Runner::LaunchError,
+        "pane w1:p1 never settled at an idle shell prompt in 90 s; pane.process_info kept failing: pane not found")
+    end
+  end
 end

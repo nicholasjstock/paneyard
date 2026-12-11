@@ -1,0 +1,11 @@
+# Experiments for Lab (https://github.com/nicholasjstock/lab): each command
+# takes an output directory (after output_argument) and writes summary.json
+# ("status": "complete" | "incomplete") and provenance.json there.
+
+[experiments.local-handoff-self-finish]
+question = "With a real agent CLI on its cheapest model, do unattended jobs behave as built? A local_handoff job commits, ends itself with job_finished, frees its slot and pushes nothing, while the default policy refuses until pushed. Headless jobs (own or shared herdr session) close only their own workspace, time out, and notify once when blocked. Instructions reach the prompt, artifacts are saved, and at most one successor is queued. claude -p and codex exec need no herdr. Without herdr the default is process. The login service starts and stops Paneyard. Jobs inherit none of Paneyard's environment."
+command = ["script/smoke_jobs", "--paid"]
+output_argument = "--out"
+summary = "summary.json"
+tier = "probe"
+calibration = ["script/smoke_jobs", "--calibrate"]

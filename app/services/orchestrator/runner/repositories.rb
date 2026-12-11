@@ -98,10 +98,10 @@ module Orchestrator
       # them within one CLONE_TIMEOUT, and raises with each one's error when
       # none does. The clone's origin remote is the URL that worked.
       def clone_any!(path, origin)
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + CLONE_TIMEOUT
+        deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + CLONE_TIMEOUT
         failures = []
         origin_alternatives(origin).each do |candidate|
-          left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          left = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
           break if left <= 0
 
           Sandbox.guard_clone!(path:, origin_path: Worktrees.local_remote_path(path.dirname, candidate))
@@ -146,7 +146,7 @@ module Orchestrator
             end
           rescue Timeout::Error
             begin
-              Process.kill("KILL", -process.pid)
+              ::Process.kill("KILL", -process.pid)
             rescue Errno::ESRCH
               nil
             end

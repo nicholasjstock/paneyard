@@ -29,7 +29,16 @@ module McpTools
         # keeps it queued, with the reason.
         after: run.dependency_run_ids.presence,
         dependencies: Orchestrator::RunDependencies.status(run),
-        session: session && session_summary(session),
+        # interactive, or headless in a named herdr session (session.attach).
+        mode: run.execution_mode,
+        # operator_review, or local_handoff: the session ends itself.
+        finish_policy: run.finish_policy,
+        # herdr, or process: a headless CLI process without herdr
+        # (docs/process-backend.md).
+        backend: run.backend,
+        # The caller's own name for the job (queue_run's clientKey), if it gave one.
+        client_key: run.client_key,
+        session: session && session_summary(session, run:),
         started_at: run.started_at&.iso8601,
         stopped_at: run.stopped_at&.iso8601,
         # Why it stopped when no session reported it (cancel_run).
@@ -41,6 +50,22 @@ module McpTools
       reopen_problem = Orchestrator::SessionReopen.problem(run) if run.session_over?
       summary(run).merge(
         task: run.task,
+        # The caller's configuration, as stored: what every prompt of this run
+        # is composed from (instructions, artifacts, successors, timeout).
+        job_config: run.job_config.presence,
+        # The prompt the latest session was given, on the runner.
+        prompt_path: run.latest_session&.prompt_path,
+        # A live process-backend session has no pane to look at: the tail of
+        # its transcript instead.
+        transcript_tail: transcript_tail(run),
+        # A local handoff's successor: the run it follows and the commit it
+        # starts from.
+        handoff_from_run_id: run.handoff_from_run_id,
+        expected_base_sha: run.expected_base_sha,
+        # The newest local handoff: candidate commit, saved artifacts, what
+        # became of the worktree, any successor.
+        handoff: run.run_sessions.where.not(handoff: nil).order(:created_at).last&.handoff&.except("artifact_patterns"),
+        successor_run_ids: Run.where(handoff_from_run_id: run.run_id).order(:created_at).pluck(:run_id).presence,
         worktree: run.target_root,
         worktree_name: run.worktree_name,
         launch_error: run.launch_error,
@@ -97,7 +122,7 @@ module McpTools
       end
     end
 
-    def session_summary(session)
+    def session_summary(session, run: session.run)
       {
         status: session.status,
         # herdr's own view of what the agent is doing right now
@@ -110,11 +135,65 @@ module McpTools
         # The run's own herdr workspace, which is how the herdr plugin tells
         # that an action was invoked from inside this run.
         herdr_workspace: session.herdr_workspace_id,
+        # A headless session's named herdr session, and how to open it.
+        herdr_session: session.herdr_session,
+        attach: attach(session, run),
         finalization_requested_at: session.finalization_requested_at&.iso8601,
         finalization_ready_at: session.finalization_ready_at&.iso8601,
         finalization_completed_at: session.finalization_completed_at&.iso8601,
         finalization_error: session.finalization_error,
-        last_seen_at: session.last_seen_at&.iso8601
+        last_seen_at: session.last_seen_at&.iso8601,
+        # A process-backend session's cost and tokens so far, from its
+        # stream: cost_usd (claude only), input/output/cache tokens, turns.
+        usage: session.usage.presence,
+        # When the operator took it over (`paneyard takeover`).
+        taken_over_at: session.taken_over_at&.iso8601
+      }.compact
+    end
+
+    # get_run's transcriptFrom: the live session's transcript from that
+    # position on, with the position to ask for next and what the agent is
+    # doing now (Runner::Process.transcript), for `paneyard attach`.
+    def transcript(run, from:)
+      session = run.live_session
+      return unless run.process_backend? && session && !session.pane_gone?
+
+      Orchestrator::RunSessionRunner.transcript(session, from:)
+    rescue Orchestrator::Runner::Error
+      nil
+    end
+
+    def transcript_tail(run)
+      session = run.live_session
+      return unless run.process_backend? && session && !session.pane_gone?
+
+      Orchestrator::RunSessionRunner.snapshot(session, lines: 60)
+    rescue Orchestrator::Runner::Error
+      nil
+    end
+
+    # How the operator observes or takes over a live headless session: the
+    # same agent process, in its own named herdr session, on the run's
+    # runner. Detaching leaves it running.
+    def attach(session, run)
+      if run.process_backend? && session.live? && !session.taken_over?
+        return { command: "paneyard attach #{run.run_id}", runner: run.runner&.name,
+                 detach: "ctrl+c detaches and leaves the job running",
+                 note: "Follows its transcript, status and reports live without stopping it; a line typed there is " \
+                   "sent to the job (send_session_message). `paneyard takeover #{run.run_id}` (or /takeover there) stops " \
+                   "the headless process and resumes its conversation interactively in your terminal." }
+      end
+      return unless session.headless? && session.live?
+
+      remote = run.runner&.remote?
+      {
+        command: "herdr session attach #{session.herdr_session}",
+        detach: "herdr's detach, prefix+q (ctrl+b q by default), leaves the session running",
+        runner: run.runner&.name,
+        # Named sessions are per machine: run the command there. From another
+        # machine, herdr's own `--remote <ssh-target> --session <name>` is the
+        # route (not verified by Paneyard).
+        note: (remote ? "Run it on runner #{run.runner.name}'s machine, or from here: herdr --remote <ssh-target> --session #{session.herdr_session}" : nil)
       }.compact
     end
   end

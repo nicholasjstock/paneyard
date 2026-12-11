@@ -26,6 +26,9 @@ class Workspace < ApplicationRecord
   validates :name, presence: true, uniqueness: true
   validates :default_base_branch, presence: true, format: { with: Orchestrator::GitRef::BRANCH_FORMAT, message: "is not a valid branch name" }
   validate :layout_is_valid
+  # The backend runs queued here get when they name none (nil: the instance
+  # default; Orchestrator::SessionBackend).
+  validates :default_backend, inclusion: { in: Orchestrator::SessionBackend::BACKENDS }, allow_nil: true
 
   # A blank layout is stored as NULL, which means the default. A valid one is
   # stored as canonical YAML whatever form it arrived in (the workspace form's

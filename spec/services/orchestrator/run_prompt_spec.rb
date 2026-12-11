@@ -90,3 +90,40 @@ RSpec.describe Orchestrator::RunPrompt do
     expect(prompt).not_to include("Attached files")
   end
 end
+
+RSpec.describe Orchestrator::RunPrompt, "with a caller's job configuration" do
+  def run_with(**config)
+    create_run(prefix: "configured", task: "Measure the lunch peak.", worktree_name: "configured-a1b2",
+      branch_name: "paneyard/configured-a1b2", **Orchestrator::JobConfig.build!(**config))
+  end
+
+  it "adds the caller's instructions as their own section after Paneyard's rules and before the task" do
+    prompt = described_class.compose(run: run_with(instructions: "Use the Lab notebook."), session_driver: "codex")
+
+    expect(prompt).to include("# Instructions from the caller", "Use the Lab notebook.",
+      "They do not override the worktree, authorization and reporting rules above.")
+    expect(prompt.index("Whenever you stop")).to be < prompt.index("# Instructions from the caller")
+    expect(prompt.index("# Instructions from the caller")).to be < prompt.index("# Task")
+    # Still the operator-review rules: instructions alone authorize nothing.
+    expect(prompt).to include("Leave your changes uncommitted", "A push or merge alone is not permission to end")
+  end
+
+  it "tells a local-handoff job to commit locally and end itself, never to push, merge or wait" do
+    run = run_with(finish_policy: "local_handoff", artifacts: [ "results/*.json" ], successors: 2)
+    prompt = described_class.compose(run:, session_driver: "claude")
+
+    expect(prompt).to include("authorized for an unattended local handoff", "Commit your work on `paneyard/configured-a1b2`",
+      "Do not push, merge", "calling `job_finished`", "`results/*.json`", "no more than 2 in a chain", "do not\nwait after it")
+    expect(prompt).not_to include("Leave your changes uncommitted", "and wait.")
+    expect(prompt).to include("ToolSearch")
+    expect(described_class.compose(run: run_with(finish_policy: "local_handoff"), session_driver: "claude"))
+      .to include("may not queue a successor")
+  end
+
+  it "says a headless session is unwatched, and resumes a handoff run under the same rules" do
+    run = run_with(mode: "headless", finish_policy: "local_handoff")
+    expect(described_class.compose(run:, session_driver: "codex")).to include("This session runs headless")
+    expect(described_class.compose_resumed(run:)).to include("end the job yourself with `job_finished`")
+    expect(described_class.compose_reopened(run:, session_driver: "codex")).to include("end the job with `job_finished` as above")
+  end
+end

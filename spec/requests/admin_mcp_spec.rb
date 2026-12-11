@@ -18,7 +18,7 @@ RSpec.describe "the admin MCP endpoint", type: :request do
 
     expect(names).to contain_exactly("ping_tool", "queue_run", "list_runs", "get_run", "list_workspaces", "list_models", "list_runners", "register_workspace", "register_runner",
       "create_workspace", "get_settings", "update_settings", "update_workspace_layout", "close_session", "reopen_session", "move_run", "cancel_run",
-      "update_run_dependencies", "open_lobby", "send_session_message")
+      "update_run_dependencies", "open_lobby", "send_session_message", "take_over_session")
   end
 
   it "tells clients how to find or register the workspace before queuing" do
@@ -50,6 +50,19 @@ RSpec.describe "the admin MCP endpoint", type: :request do
 
     expect(response).to have_http_status(:ok)
     expect(JSON.parse(response.body).dig("result", "tools")).to be_present
+  end
+
+  # The client gets the mcp gem's bare "Internal error"; the log says why.
+  it "logs what a tool raised" do
+    host! "127.0.0.1"
+    allow(McpTools::GetSettingsTool).to receive(:present).and_raise(ArgumentError, "too long unix socket path")
+    allow(Rails.logger).to receive(:error).and_call_original
+
+    post_mcp(jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_settings", arguments: {} })
+
+    expect(JSON.parse(response.body).dig("error", "message")).to eq("Internal error")
+    expect(Rails.logger).to have_received(:error)
+      .with(a_string_starting_with("MCP tool get_settings raised ArgumentError: too long unix socket path"))
   end
 
   it "keeps the admin mutations off the run endpoint" do

@@ -162,6 +162,17 @@ RSpec.describe Orchestrator::Sandbox do
     ENV.delete("PANEYARD_SANDBOX_REAL_HERDR")
   end
 
+  it "lets the process backend start only the fake agent, unless real herdr was opted in" do
+    expect { described_class.guard_process_agent!(%w[claude -p], "claude") }.not_to raise_error
+    sandbox_on!
+    expect { described_class.guard_process_agent!(%w[claude -p], "claude") }.to raise_error(described_class::Violation, /real claude/)
+    expect { described_class.guard_process_agent!([ "ruby", "/app/script/fake_agent", "exec" ], "codex") }.not_to raise_error
+    ENV["PANEYARD_SANDBOX_REAL_HERDR"] = "1"
+    expect { described_class.guard_process_agent!(%w[codex exec], "codex") }.not_to raise_error
+  ensure
+    ENV.delete("PANEYARD_SANDBOX_REAL_HERDR")
+  end
+
   it "refuses a network push destination before contacting it during finalization" do
     repository = create_source_checkout
     worktree = File.join(File.dirname(repository), "run")

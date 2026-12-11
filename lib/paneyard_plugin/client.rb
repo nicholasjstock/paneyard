@@ -32,8 +32,15 @@ module PaneyardPlugin
       end
     end
 
-    def run(run_id, workspace:)
-      @mcp.call_tool("get_run", runId: run_id, workspace:)
+    # transcript_from: a process-backend job's transcript from that position
+    # on, as "transcript" ({"lines", "next", "agentStatus", "exited"}).
+    def run(run_id, workspace:, transcript_from: nil)
+      @mcp.call_tool("get_run", runId: run_id, workspace:, **{ transcriptFrom: transcript_from }.compact)
+    end
+
+    # The job's next input (send_session_message): {"submitted", "agentStatus"}.
+    def send_message(run_id, workspace:, message:)
+      @mcp.call_tool("send_session_message", runId: run_id, workspace:, message:)
     end
 
     def queue(task:, workspace:, base_branch: nil, driver: nil, model: nil, runner: nil)
@@ -80,6 +87,12 @@ module PaneyardPlugin
 
     def close(run_id, workspace:)
       @mcp.call_tool("close_session", runId: run_id, workspace:)
+    end
+
+    # {"cwd", "command", "args", "cliSessionId", ...}: a process-backend
+    # job's session stopped and handed over (paneyard takeover).
+    def take_over(run_id, workspace:)
+      @mcp.call_tool("take_over_session", runId: run_id, workspace:)
     end
 
     def reopen(run_id, workspace:)

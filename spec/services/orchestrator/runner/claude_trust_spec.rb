@@ -46,6 +46,17 @@ RSpec.describe Orchestrator::Runner::ClaudeTrust, :claude_trust do
     expect(described_class.trust!(worktree, config_paths: [ config_path, other ])).to be(false)
   end
 
+  it "keeps every folder when sessions mark the same config at once" do
+    File.write(config_path, JSON.generate("userID" => "u"))
+    folders = Array.new(16) { |i| "/repos/app/wt-#{i}" }
+
+    folders.map { |folder| Thread.new { described_class.trust!(folder, config_paths: [ config_path ]) } }.each(&:join)
+
+    expect(config["projects"].keys).to match_array(folders)
+    expect(config["userID"]).to eq("u")
+    expect(Dir.children(dir)).to eq([ ".claude.json" ])
+  end
+
   describe ".config_paths" do
     let(:home) { Dir.mktmpdir }
 

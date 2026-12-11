@@ -83,6 +83,7 @@ herdr plugin action invoke setup --plugin paneyard
   - [Settings, updates and removal](#settings-updates-and-removal)
   - [Running Paneyard on another machine](#running-paneyard-on-another-machine)
   - [Running without the plugin](#running-without-the-plugin)
+  - [Without herdr](#without-herdr)
 - [How a job works](#how-a-job-works)
 - [Workspace layouts](#workspace-layouts)
 - [Configuration](#configuration)
@@ -105,7 +106,7 @@ This is a tool for one trusted person on their own machine. Treat anything that 
 
 ## Requirements
 
-- **[herdr](https://herdr.dev) 0.7.0 or newer, running.** herdr owns every terminal pane and agent process, and Paneyard installs into it as a plugin.
+- **[herdr](https://herdr.dev) 0.7.0 or newer, running.** herdr owns every terminal pane and agent process, and Paneyard installs into it as a plugin. Without herdr, see [Without herdr](#without-herdr): jobs then run as headless processes.
 - **macOS or Linux**, on Intel or ARM64. Windows is not supported.
 - **`curl`, `tar`, and a SHA-256 utility** (`shasum` on macOS, `sha256sum` on Linux). The plugin downloads a verified, platform-specific Ruby and production gem bundle; it does not need a system Ruby, Bundler, compiler, or development headers.
 - **git**, with each repository you want to queue tasks for checked out as described in [Preparing a repository](./docs/operating.md#preparing-a-repository).
@@ -288,6 +289,22 @@ bin/service start            # also: stop | restart | status; http://127.0.0.1:7
 
 To move from `bin/service` to the plugin with your history, stop `bin/service`, run `paneyard.stop`, copy `storage/production*.sqlite3` from the clone into `~/.local/state/herdr/plugins/paneyard/storage/`, and invoke any action. (Two instances side by side are safe for your worktrees, since each only ever cleans up its own runs', but they share no queue and no concurrency cap.)
 
+### Without herdr
+
+Paneyard also runs on a machine with no herdr at all, as a local MCP server for Claude Code and Codex. Jobs then run on the [process backend](./docs/process-backend.md): the agent CLI headless (`claude -p`, `codex exec`) in its own git worktree, with its transcript tail in `get_run`, `paneyard attach <run>` to watch one live and message it, and `paneyard takeover <run>` to take it over in your terminal. You need Ruby (the version in `.ruby-version`) and Bundler, git, and `claude` and/or `codex` signed in.
+
+```sh
+git clone https://github.com/nicholasjstock/paneyard.git && cd paneyard
+bin/setup                    # install gems
+bin/paneyard start           # also: stop | restart | status; prints its URL
+bin/paneyard service install # optional: start it at every login (systemd user unit, or launchd agent on macOS)
+bin/paneyard setup           # register <url>/mcp/admin with claude and codex at user scope (--yes: don't ask)
+```
+
+`paneyard start` runs the same detached daemon as the plugin, on a free local port it keeps. Its state is in `~/.local/state/paneyard` (the URL in its `url` file, the log in `log/paneyard.log`) and its settings in `~/.config/paneyard/.env`. A machine where the herdr plugin already ran Paneyard keeps using the plugin's directories, and its data. `paneyard setup` shows what it will change in each CLI's configuration before asking, leaves an up-to-date entry alone and updates one with an old URL; run it again if the port ever changes. `paneyard service uninstall` removes the login service. Put `bin/paneyard` on your `PATH` (or link it into `~/.local/bin`) to type `paneyard`.
+
+A job that names no backend runs on herdr where herdr answers and on the process backend where it is not installed or not running; a backend named for the job, its workspace or the instance (`update_settings`' `defaultBackend`) still wins. `get_settings` shows which applies and why (`effectiveDefaultBackend`, `defaultBackendReason`). Without herdr there are no workspace layouts, lobbies or headless herdr sessions, and nothing to watch live: read reports with `get_run`, and send a session more work with `send_session_message`.
+
 ## How a job works
 
 The code and the MCP tools call a job a *run* (`queue_run`, `list_runs`, `runId`).
@@ -300,6 +317,8 @@ The code and the MCP tools call a job a *run* (`queue_run`, `list_runs`, `runId`
 6. **Clean up.** herdr removes the worktree once its work is saved (clean, and in the job's base branch or pushed). Otherwise it is kept (closing the session says so) until you push or merge it, or remove it yourself. Only Paneyard's own job worktrees are ever removed, never yours.
 
 If a session dies without reporting, the orchestrator notices within about 30 seconds and frees the slot. Pull requests are yours to open from a pushed branch; the orchestrator never opens, watches or merges them.
+
+**Without herdr.** A job can instead run on the **process backend** (`queue_run`'s `backend: process`, or a workspace or instance default through `update_settings`' `defaultBackend`): the agent runs headless (`claude -p` with stream-json, or `codex exec --json`) as a detached process with its output in files, in a plain git worktree, and no herdr pane or layout. It survives a Paneyard restart, `get_run` shows the tail of its transcript and, new with this backend, its cost and token usage, a permission it needs becomes a `blocked` report, `bin/paneyard attach <run>` follows it live (transcript, status, reports) and sends what you type to it, and `bin/paneyard takeover <run>` stops it and resumes its conversation interactively in your terminal. herdr stays the default. [docs/process-backend.md](./docs/process-backend.md) has the design.
 
 
 Only when the operator explicitly asks to **end the job/session**, the agent completes every requested action and calls the run-session-only `job_finished` tool with a final Markdown `summary`. For example: "merge into main, then end the job" or "push the branch, create a PR, then end the job." A push, PR creation or merge alone is not permission to end: the agent reports through `report_idle` and keeps the pane open. This is the narrow exception allowing an agent to close its own session. Paneyard verifies the actual local branch tip and worktree HEAD are in the run's own base branch, or that the clean worktree HEAD matches the branch tip at its actual configured push destination. Push verification queries the remote directly; stale remote-tracking refs do not count. It uses the branch's configured upstream remote/ref, or `origin` and the run's branch name when no upstream is configured. Failed verification before shutdown leaves the session open; a cleanup failure after shutdown keeps the worktree for retry.
@@ -352,6 +371,7 @@ Pane layouts are set per workspace ([above](#workspace-layouts)). Paneyard sets 
 ## Documentation
 
 - [docs/herdr-plugin-plan.md](./docs/herdr-plugin-plan.md) — how the herdr plugin is put together, and why.
+- [docs/process-backend.md](./docs/process-backend.md) — running a job's session without herdr: what replaces each part of herdr, and what is not offered.
 - [docs/operating.md](./docs/operating.md) — running the orchestrator day to day: preparing repositories, base branches, git and cleanup rules, workspace layouts, MCP endpoints, troubleshooting a failed launch.
 - [docs/README.md](./docs/README.md) — index of the design records behind the current architecture.
 - [AGENTS.md](./AGENTS.md) — the architecture and conventions guide for anyone (human or agent) changing this codebase.

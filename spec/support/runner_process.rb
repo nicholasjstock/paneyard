@@ -41,9 +41,14 @@ class RunnerProcess
       "PANEYARD_RUNTIME_DIR" => runtime_dir, "HERDR_SOCKET_PATH" => @herdr_socket, "PIDFILE" => File.join(root, "puma.pid"),
       "SECRET_KEY_BASE" => SecureRandom.hex(64), "PANEYARD_SANDBOX" => nil, "PANEYARD_SANDBOX_ROOT" => nil,
       "PANEYARD_ALLOWED_HOSTS" => nil, "PANEYARD_RAILS_URL" => nil,
+      # Loopback, where #up? asks, whatever the shell running the specs was
+      # given: a session started under a Puma (a runner bound to a tailnet
+      # address, say) can carry its BINDING and the listeners a Puma restart
+      # hands on (PUMA_INHERIT_n, or systemd's LISTEN_FDS).
+      "BINDING" => "127.0.0.1", "LISTEN_FDS" => nil, "LISTEN_PID" => nil,
       # The shebangs bin/runner runs must find this Ruby with HOME moved.
       "PATH" => [ File.dirname(ruby), ENV["PATH"] ].join(File::PATH_SEPARATOR)
-    }
+    }.merge(ENV.keys.grep(/\APUMA_INHERIT_/).to_h { |key| [ key, nil ] })
     @pid = Process.spawn(env, ruby, Rails.root.join("bin/runner").to_s, chdir: Rails.root.to_s, pgroup: true,
       out: [ log_path, "a" ], err: [ log_path, "a" ], in: File::NULL)
     deadline = Time.now + timeout

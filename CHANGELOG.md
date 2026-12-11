@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 The first public version. It includes:
 
+### Process backend
+
+- A second session backend that needs no herdr ([docs/process-backend.md](./docs/process-backend.md)): `Runner::Process` runs the agent headless -- `claude -p` with stream-json in and out, or one `codex exec --json` per input -- as a detached process (`script/process_session`) whose output goes to per-session files, in a plain git worktree. It survives a restart of Paneyard, which finds it again from its pid and files. Status, the CLI's session id and, new, cost and token usage (`get_run`'s `session.usage`) come from the stream; `get_run`'s `transcriptTail` stands in for the screen; reopen resumes with `--resume`; `send_session_message` still works.
+- Chosen per job (`queue_run`'s `backend`), per workspace and per instance (`update_settings`' `defaultBackend`, with or without `workspace`); herdr stays the default. Layouts and panes are not offered on it, and `move_run` refuses it.
+- A permission a headless claude needs goes through `--permission-prompt-tool` to `/mcp/run`'s `permission_prompt`, which reports the run `blocked` with the question and denies it for now. codex's exec mode has no such hook.
+- `bin/paneyard attach <run>` (the plugin CLI) is a live view of a process-backend job that leaves it running: its transcript as it grows, its status and its reports, read through `get_run`'s new `transcriptFrom` (so a job on a remote runner works too); a line typed there is sent with `send_session_message`, said to be queued while the agent is mid-turn; ctrl+c detaches.
+- `bin/paneyard takeover <run>` (or `/takeover` in the attach view; `take_over_session` on `/mcp/admin`) stops a process-backend session and resumes its conversation interactively in the operator's terminal, recording the take-over (`run_sessions.taken_over_at`).
+- Migration: `workspaces.default_backend`, `run_sessions.usage`, `run_sessions.taken_over_at`.
+- Without herdr end to end: `bin/paneyard start|stop|status|restart` runs the plugin's daemon from a clone, with state in `~/.local/state/paneyard` and settings in `~/.config/paneyard` (the herdr plugin's directories when they already hold an instance); `bin/paneyard service install|uninstall` writes a systemd user unit or launchd agent that starts it at login; `bin/paneyard setup [--yes]`, sharing the herdr action's code, registers `/mcp/admin` with claude and codex. A job that names no backend gets `process` where the runner's herdr does not answer (the runner's `ping` reports `herdr`), and `get_settings` shows `effectiveDefaultBackend` and why.
+
 ### herdr plugin
 
 - `herdr plugin install nicholasjstock/paneyard` installs Paneyard as a herdr plugin: its build installs gems into the managed checkout, and a daemon it owns runs `bin/production` with the databases, logs, a generated `secret_key_base` and a port chosen once and kept in herdr's plugin state directory. No `bin/setup`, `bin/service` or credentials to manage.
