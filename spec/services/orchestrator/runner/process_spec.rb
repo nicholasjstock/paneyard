@@ -98,6 +98,80 @@ RSpec.describe Orchestrator::Runner::Process do
     FileUtils.rm_rf(File.dirname(repository)) if repository
   end
 
+  # 2026-12-11: claude reading the shared .claude.json half-written by
+  # another session. A stand-in prints what claude 2.1.345 printed then (in a
+  # throwaway HOME) on its first `fails` starts, and starts a session after;
+  # no Claude settings file is read or written.
+  describe ".launch when claude finds .claude.json unreadable" do
+    let(:bin) { Dir.mktmpdir("config-error-claude") }
+    let(:cwd) { Dir.mktmpdir("config-error-cwd") }
+    let(:spec) do
+      { run_id: "run-a", driver: "claude", cwd:, model: nil, mcp_url: "http://127.0.0.1:9/mcp/run",
+        capability_token: "token", resume_session_id: nil, prompt: "the task" }
+    end
+    let(:launched) { [] }
+
+    after do
+      launched.each { |result| described_class.stop!(result["pid"]) }
+      described_class.agent_command = nil
+      FileUtils.rm_rf([ bin, cwd ])
+    end
+
+    def stand_in(fails:, result_event: true)
+      File.write(File.join(bin, "stdout"), result_event ? file_fixture("claude_config_error_headless_2.1.345.jsonl").read : "")
+      File.write(File.join(bin, "stderr"), file_fixture("claude_config_error_headless_2.1.345.stderr").read)
+      File.write(File.join(bin, "claude"), <<~RUBY)
+        count = File.join(__dir__, "starts")
+        starts = File.exist?(count) ? File.read(count).to_i + 1 : 1
+        File.write(count, starts.to_s)
+        if starts <= #{fails}
+          $stdout.write(File.read(File.join(__dir__, "stdout")))
+          $stderr.write(File.read(File.join(__dir__, "stderr")))
+          exit 1
+        end
+        puts({ "type" => "system", "subtype" => "init", "session_id" => "session-\#{starts}" }.to_json)
+        $stdout.flush
+        $stdin.read
+      RUBY
+      described_class.agent_command = [ RbConfig.ruby, "-rjson", File.join(bin, "claude") ]
+      allow(described_class).to receive(:sleep).and_call_original
+      allow(described_class).to receive(:sleep).with(Orchestrator::Runner::ClaudeConfigError::RETRY_DELAY_SECONDS)
+    end
+
+    def starts = File.read(File.join(bin, "starts")).to_i
+
+    def launch!
+      opened = described_class.open(spec.merge(herdr_pane_id: id), runtime_root:)
+      described_class.launch(spec, pane_id: id, mcp_config_path: opened.fetch("mcp_config_path"), runtime_root:).tap { launched << it }
+    end
+
+    it "starts it once more, a moment later, and goes on with the second" do
+      stand_in(fails: 1)
+
+      expect(launch!).to include("cli_session_id" => "session-2")
+      expect(starts).to eq(2)
+      expect(described_class).to have_received(:sleep).with(Orchestrator::Runner::ClaudeConfigError::RETRY_DELAY_SECONDS).once
+      expect(Dir.glob(File.join(dir, "*")).map { File.basename(it) }).to include("stderr.log.config-error", a_string_matching(/\Aevents-.*\.jsonl\z/))
+    end
+
+    it "says what it was when the second start fails the same way" do
+      stand_in(fails: 2)
+
+      expect { launch! }.to raise_error(
+        Orchestrator::Runner::LaunchError,
+        "Claude Code could not read its settings file (.claude.json was not valid JSON when it started), twice (run run-a)"
+      )
+      expect(starts).to eq(2)
+    end
+
+    it "recognises it from stderr alone, from a claude without the result event's reason" do
+      stand_in(fails: 1, result_event: false)
+
+      expect(launch!).to include("cli_session_id" => "session-2")
+      expect(starts).to eq(2)
+    end
+  end
+
   describe "in a sandbox" do
     around do |example|
       ENV["PANEYARD_SANDBOX"] = "1"

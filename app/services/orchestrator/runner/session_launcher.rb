@@ -65,6 +65,10 @@ module Orchestrator
       # How much of the pane a lost prompt's record keeps, as it was just
       # before the CLI was stopped.
       RESTART_SCREEN_LINES = 60
+      # How much of the pane is searched for a ClaudeConfigError prompt: enough
+      # to still hold the one a first start left behind when the second start
+      # shows its own, so that only a new one counts.
+      CONFIG_SCREEN_LINES = 200
       # FIONREAD: the bytes waiting unread in a terminal's input queue.
       FIONREAD = RUBY_PLATFORM.include?("darwin") ? 0x4004667f : 0x541B
 
@@ -73,6 +77,11 @@ module Orchestrator
       # restarts the CLI over it, and lets it through as the launch's failure
       # once the restarts are spent.
       class PromptNeverArrived < LaunchError; end
+
+      # wait_until_ready!'s verdict that the CLI stopped on Claude Code's
+      # "Configuration error" prompt (ClaudeConfigError): #launch leaves it
+      # and starts the CLI once more.
+      class ConfigUnreadable < LaunchError; end
 
       # The launch's failure once every start lost its prompt, carrying a
       # record of each (see #lost_prompt_record) for the session.
@@ -142,12 +151,28 @@ module Orchestrator
       # restart is a workaround for a cause not yet pinned on herdr or the
       # CLI, and the records are how to tell whether it still fires, on which
       # versions, and which of the two to report it to.
+      #
+      # A claude that stops on its "Configuration error" prompt (another
+      # session was rewriting the shared .claude.json as it read it -- see
+      # ClaudeConfigError) is the one other case started again, once. Unlike
+      # the general case wait_for_agent_detected! describes, a second start is
+      # safe here: the screen proves the CLI ran and stopped at that prompt,
+      # and it starts again only after Escape has ended it and the pane is
+      # back at an idle shell prompt.
       def launch(spec, pane_id:, mcp_config_path:)
         kind, args = command(spec, mcp_config_path)
         trust_folder!(spec.fetch(:driver), spec.fetch(:cwd))
         lost_prompts = []
+        config_retried = false
+        config_screens = kind == "claude" ? count_config_screens(pane_id) : nil
         begin
-          start_and_prompt!(spec, kind:, args:, pane_id:)
+          start_and_prompt!(spec, kind:, args:, pane_id:, config_screens:)
+        rescue ConfigUnreadable
+          raise LaunchError, "#{ClaudeConfigError::TWICE} (pane #{pane_id})" if config_retried
+
+          config_retried = true
+          config_screens = leave_config_prompt!(spec.fetch(:run_id), pane_id)
+          retry
         rescue PromptNeverArrived => error
           lost_prompts << lost_prompt_record(pane_id, kind:, verdict: error.message)
           Rails.logger.warn("[SessionLauncher] [lost-prompt] run #{spec.fetch(:run_id)} pane #{pane_id}: " \
@@ -226,11 +251,11 @@ module Orchestrator
         nil
       end
 
-      def start_and_prompt!(spec, kind:, args:, pane_id:)
+      def start_and_prompt!(spec, kind:, args:, pane_id:, config_screens: nil)
         start_agent!(name: spec.fetch(:run_id), kind:, pane_id:, args:)
         wait_for_agent_detected!(pane_id, kind:)
         dismiss_codex_trust_prompt!(pane_id) if spec.fetch(:driver) == "codex"
-        wait_until_ready!(pane_id, kind:)
+        wait_until_ready!(pane_id, kind:, config_screens:)
         return if spec[:prompt].nil?
 
         prompt = deliver_prompt(pane_id, spec.fetch(:prompt), run_id: spec.fetch(:run_id))
@@ -251,6 +276,36 @@ module Orchestrator
         ::Process.kill("SIGTERM", -group_id)
       rescue Errno::ESRCH
         nil
+      end
+
+      # Leaves claude's "Configuration error" prompt with Escape -- never
+      # anything that could choose its "Reset to default configuration" (see
+      # ClaudeConfigError::EXIT_KEYS) -- waits for the CLI to have exited and
+      # the pane's shell to be idle again, and a moment more for the other
+      # session's write to finish. Returns how many such prompts the pane now
+      # shows, the baseline for the next start.
+      def leave_config_prompt!(run_id, pane_id)
+        Rails.logger.warn("[SessionLauncher] run #{run_id} pane #{pane_id}: claude stopped on its \"Configuration error\" " \
+                          "prompt (.claude.json was not valid JSON when it started); pressing Escape, which exits it, " \
+                          "and starting it once more")
+        Herdr.pane_send_input(pane_id, text: "", keys: ClaudeConfigError::EXIT_KEYS)
+        begin
+          wait_for_available_shell!(pane_id)
+        rescue LaunchError => error
+          raise LaunchError, "#{ClaudeConfigError::FAILURE}, and pane #{pane_id} did not get back to its shell " \
+                             "after Escape: #{error.message}"
+        end
+        sleep ClaudeConfigError::RETRY_DELAY_SECONDS
+        count_config_screens(pane_id)
+      end
+
+      # How many "Configuration error" prompts the pane shows; 0 when it
+      # cannot be read, so a failed read never counts as one, and never fails
+      # the launch: the waits around it report herdr's own errors.
+      def count_config_screens(pane_id)
+        ClaudeConfigError.screens(Herdr.pane_read(pane_id, source: "recent_unwrapped", lines: CONFIG_SCREEN_LINES))
+      rescue StandardError
+        0
       end
 
       # A config problem should not mask the launch. If trust could not be
@@ -601,8 +656,14 @@ module Orchestrator
                      "the command line was typed into the pane's shell, but no #{kind} process appeared"
       end
 
-      def wait_until_ready!(pane_id, kind:)
+      # With config_screens (claude: how many "Configuration error" prompts
+      # the pane showed before this start), each poll first reads the pane, and
+      # one more prompt there is ConfigUnreadable, whatever herdr says.
+      def wait_until_ready!(pane_id, kind:, config_screens: nil)
         READY_POLL_ATTEMPTS.times do
+          if config_screens && count_config_screens(pane_id) > config_screens
+            raise ConfigUnreadable, "#{ClaudeConfigError::FAILURE} (pane #{pane_id})"
+          end
           return true if agent_info!(pane_id, kind:, waiting_for: "become ready")["interactive_ready"]
 
           sleep READY_POLL_INTERVAL_SECONDS

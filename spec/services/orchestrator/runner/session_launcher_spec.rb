@@ -250,7 +250,7 @@ RSpec.describe Orchestrator::Runner::SessionLauncher do
       allow(Process).to receive(:kill).with("SIGTERM", -555) { running = false; 1 }
     end
 
-    def launch!
+    def launch!(spec = self.spec)
       described_class.launch(spec, pane_id: "w1:p1", mcp_config_path: "/tmp/mcp.json")
     end
 
@@ -382,6 +382,129 @@ RSpec.describe Orchestrator::Runner::SessionLauncher do
 
       expect { launch! }.to raise_error(Orchestrator::Runner::LaunchError, /will not signal process group 555/)
       expect(Process).not_to have_received(:kill)
+    end
+
+    # 2026-12-11: claude started while another session was rewriting the
+    # shared .claude.json, and sat on its "Configuration error" prompt until
+    # the launch failed as "never became ready". The pane's screen is faked
+    # here; no Claude settings file is read or written.
+    describe "on Claude Code's \"Configuration error\" prompt" do
+      let(:dialog) { file_fixture("claude_config_error_screen.txt").read }
+      let(:keys_sent) { [] }
+      let(:calls) { [] }
+
+      # Each start of the CLI in turn either stops on the prompt (:config) or
+      # comes up ready (:ready) or never ready on some other screen (:stuck).
+      # Escape ends a CLI on the prompt, and the pane is back at its shell.
+      def stub_config_starts(*outcomes, escape_exits: true, screen: +"$ ")
+        starts = 0
+        running = false
+        allow(herdr).to receive(:agent_start) do
+          starts += 1
+          running = true
+          calls << :start
+          screen << "claude ...\n" << (outcomes.fetch(starts - 1) == :config ? dialog : "")
+          nil
+        end
+        allow(herdr).to receive(:agent_get) do
+          { "agent" => "claude", "interactive_ready" => outcomes.fetch(starts - 1) == :ready, "agent_status" => "working" }
+        end
+        allow(herdr).to receive(:pane_process_info) { running ? agent : shell }
+        allow(Process).to receive(:kill)
+        allow(herdr).to receive(:pane_read)
+          .with("w1:p1", source: "recent_unwrapped", lines: described_class::CONFIG_SCREEN_LINES) { screen.dup }
+        allow(herdr).to receive(:pane_send_input) do |_pane, text:, keys:|
+          keys_sent << [ text, keys ]
+          calls << keys
+          if escape_exits && keys == [ "esc" ]
+            running = false
+            screen << "\n$ "
+          end
+          {}
+        end
+        allow(herdr).to receive(:agent_send_keys) { |_pane, keys| keys_sent << [ nil, keys ] }
+        allow(herdr).to receive(:agent_prompt) { |_pane, text| keys_sent << [ text, [] ] }
+      end
+
+      # Anything that could choose "2. Reset to default configuration": a
+      # digit, a confirm, or a move off the highlighted first option.
+      def could_choose_reset?(text, keys)
+        text.to_s.match?(/\d/) || keys.any? { |key| key.match?(/\A(enter|return|down|up|tab|j|k|\d|c-[mjn])\z/i) }
+      end
+
+      it "presses Escape, waits for the shell and a moment more, and starts it once more" do
+        stub_config_starts(:config, :ready)
+        allow(described_class).to receive(:sleep) { |seconds| calls << seconds }
+
+        expect(launch!).to eq("pid" => 555, "lost_prompts" => [])
+        expect(herdr).to have_received(:pane_send_input).with("w1:p1", text: "", keys: [ "esc" ]).once
+        # Escape, the shell's settle polls, the pause, the second start.
+        delay = Orchestrator::Runner::ClaudeConfigError::RETRY_DELAY_SECONDS
+        expect(calls.grep_v(described_class::SHELL_POLL_INTERVAL_SECONDS).grep_v(described_class::READY_POLL_INTERVAL_SECONDS))
+          .to start_with(:start, [ "esc" ], delay, :start)
+        # The prompt went only to the second start, once.
+        expect(herdr).to have_received(:agent_prompt).with("w1:p1", "the task").once
+        expect(Process).not_to have_received(:kill)
+        expect(Rails.logger).to have_received(:warn).with(/claude stopped on its "Configuration error" prompt/)
+      end
+
+      it "never sends anything that could choose \"Reset to default configuration\"" do
+        stub_config_starts(:config, :config)
+
+        expect { launch! }.to raise_error(Orchestrator::Runner::LaunchError)
+        expect(keys_sent).to eq([ [ "", [ "esc" ] ] ])
+        expect(keys_sent.none? { |text, keys| could_choose_reset?(text, keys) }).to be(true)
+        expect(Orchestrator::Runner::ClaudeConfigError::EXIT_KEYS.none? { could_choose_reset?("", [ it ]) }).to be(true)
+      end
+
+      it "fails saying what it was when the second start stops on the prompt too" do
+        stub_config_starts(:config, :config)
+
+        expect { launch! }.to raise_error(Orchestrator::Runner::LaunchError) { |error|
+          expect(error.message).to eq("Claude Code could not read its settings file (.claude.json was not valid JSON " \
+                                      "when it started), twice (pane w1:p1)")
+        }
+        expect(herdr).to have_received(:agent_start).twice
+        expect(herdr).to have_received(:pane_send_input).once
+        expect(herdr).not_to have_received(:agent_prompt)
+      end
+
+      it "fails saying what it was when Escape does not bring the pane back to its shell" do
+        stub_config_starts(:config, :ready, escape_exits: false)
+        now = 0.0
+        allow(described_class).to receive(:monotonic_now) { now }
+        allow(described_class).to receive(:sleep) { |seconds| now += seconds }
+
+        expect { launch! }.to raise_error(
+          Orchestrator::Runner::LaunchError,
+          /\AClaude Code could not read its settings file \(\.claude\.json was not valid JSON when it started\), and pane w1:p1 did not get back to its shell after Escape: pane w1:p1 never settled/
+        )
+        expect(herdr).to have_received(:agent_start).once
+      end
+
+      it "does not count a prompt the pane showed before this start" do
+        stub_config_starts(:ready, screen: +"#{file_fixture('claude_config_error_screen.txt').read}\n$ ")
+
+        expect(launch!).to include("pid" => 555)
+        expect(herdr).to have_received(:agent_start).once
+        expect(herdr).not_to have_received(:pane_send_input)
+      end
+
+      it "keeps today's message when the wait times out on any other screen" do
+        stub_config_starts(:stuck)
+
+        expect { launch! }.to raise_error(Orchestrator::Runner::LaunchError, "herdr agent in pane w1:p1 never became ready")
+        expect(herdr).to have_received(:agent_start).once
+        expect(herdr).not_to have_received(:pane_send_input)
+      end
+
+      it "does not look for it in a codex pane" do
+        allow(described_class).to receive(:command).and_return([ "codex", [] ])
+        stub_config_starts(:ready)
+
+        launch!(spec.merge(driver: "codex"))
+        expect(herdr).not_to have_received(:pane_read)
+      end
     end
   end
 
