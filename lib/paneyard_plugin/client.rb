@@ -47,6 +47,12 @@ module PaneyardPlugin
       @mcp.call_tool("queue_run", task:, workspace:, **{ baseBranch: base_branch, driver:, model:, runner: }.compact)
     end
 
+    # queue_run's kind command: a command session (no agent).
+    def queue_command(command:, workspace:, ref: nil, env: nil, port: nil, long_lived: nil, timeout_minutes: nil, runner: nil)
+      @mcp.call_tool("queue_run", kind: "command", command:, workspace:,
+        **{ ref:, env:, port:, longLived: long_lived, timeoutMinutes: timeout_minutes, runner: }.compact)
+    end
+
     # {"driver", "defaultModel", "models" => [{"id", "label"}]}
     def models(driver, workspace:)
       @mcp.call_tool("list_models", driver:, workspace:)

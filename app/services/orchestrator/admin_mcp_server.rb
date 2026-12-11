@@ -76,7 +76,13 @@ module Orchestrator
       "on another machine, register_workspace takes that machine's runner and its path there. Move a run to another runner " \
       "(move_run) only when the operator asks. When the operator asks you to pass something on to a " \
       "running job (\"send run X this finding\"), call send_session_message with its workspace and runId: it " \
-      "types the message into that job's session; do not use it on your own initiative.".freeze
+      "types the message into that job's session; do not use it on your own initiative. To run a command with no " \
+      "agent -- tests, a benchmark, a check, a server to preview -- in a clean checkout at a commit, queue_run with " \
+      "kind command, command (a shell string) and ref (a branch, commit or refs/pull/N/head; default baseBranch), " \
+      "env, and port: true for a server (a free port in $PORT; get_run shows it). It writes result files to " \
+      "$PANEYARD_OUT, ends with its exit status and log tail (get_run's command; outFile reads a result file), " \
+      "and cancel_run stops it; it takes no agent slot. This is how Lab runs checks, benchmarks, serve checks and " \
+      "previews.".freeze
 
     def build
       MCP::Server.new(

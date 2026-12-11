@@ -15,6 +15,11 @@ module Orchestrator
     def call(run, strict_workspace: false, finalizing: false)
       session = run.live_session
       raise NoLiveSession, "Run #{run.run_id} has no live session." if session.nil?
+      # A command session has no worktree to release: stopping it is all.
+      if run.command?
+        CommandSession.stop!(run, reason: "Closed by the operator.")
+        return { outcome: session.reload.outcome, worktree: "removed" }
+      end
 
       outcome = session.outcome.presence || "failed"
       workspace_id = session.herdr_workspace_id

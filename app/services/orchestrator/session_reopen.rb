@@ -56,6 +56,9 @@ module Orchestrator
 
     # Which worktree the reopened session would get; raises NotReopenable.
     def check!(run)
+      if run.command?
+        raise NotReopenable, "Run #{run.run_id} is a command session; queue the command again instead."
+      end
       if run.live_session
         raise NotReopenable, "Run #{run.run_id} still has a live session; there is nothing to reopen."
       end

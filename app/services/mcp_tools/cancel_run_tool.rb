@@ -11,6 +11,8 @@ module McpTools
     description "Cancel a queued run that has not started (no session yet), for example one blocked on a " \
       "dependency that failed: it becomes stopped and never launches, and runs queued after it show as blocked. " \
       "reopen_session can queue it again. A run that has launched is refused: end its session with close_session. " \
+      "A command session (kind command) is cancelled whether queued or running: a running one is stopped, its " \
+      "whole process group killed. " \
       "Only do this when the operator asks. workspace is required."
     input_schema(
       properties: {

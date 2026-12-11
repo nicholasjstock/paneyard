@@ -12,6 +12,9 @@ module McpTools
       parents ||= parent_run_ids([ run ])
       {
         run_id: run.run_id,
+        # "command" for a command session (queue_run's kind command): no
+        # agent, no branch; absent for an agent job.
+        kind: (Orchestrator::CommandSession::KIND if run.command?),
         status: run.status,
         task: run.task.to_s.squish.truncate(160),
         driver: run.launcher_variant,
@@ -50,6 +53,9 @@ module McpTools
       reopen_problem = Orchestrator::SessionReopen.problem(run) if run.session_over?
       summary(run).merge(
         task: run.task,
+        # A command session's command, state (up or ended), exit status,
+        # port, log tail and out files.
+        command: (Orchestrator::CommandSession.presented(run) if run.command?),
         # The caller's configuration, as stored: what every prompt of this run
         # is composed from (instructions, artifacts, successors, timeout).
         job_config: run.job_config.presence,
@@ -156,6 +162,8 @@ module McpTools
     # doing now (Runner::Process.transcript), for `paneyard attach`.
     def transcript(run, from:)
       session = run.live_session
+      # A command session's log stays readable once it has ended.
+      session ||= run.latest_session if run.command?
       return unless run.process_backend? && session && !session.pane_gone?
 
       Orchestrator::RunSessionRunner.transcript(session, from:)
@@ -165,7 +173,7 @@ module McpTools
 
     def transcript_tail(run)
       session = run.live_session
-      return unless run.process_backend? && session && !session.pane_gone?
+      return unless run.process_backend? && !run.command? && session && !session.pane_gone?
 
       Orchestrator::RunSessionRunner.snapshot(session, lines: 60)
     rescue Orchestrator::Runner::Error
@@ -176,6 +184,11 @@ module McpTools
     # same agent process, in its own named herdr session, on the run's
     # runner. Detaching leaves it running.
     def attach(session, run)
+      if run.command? && session.live?
+        return { command: "paneyard attach #{run.run_id}", runner: run.runner&.name,
+                 detach: "ctrl+c detaches and leaves the command running",
+                 note: "Follows its log live; a command takes no input. cancel_run stops it." }
+      end
       if run.process_backend? && session.live? && !session.taken_over?
         return { command: "paneyard attach #{run.run_id}", runner: run.runner&.name,
                  detach: "ctrl+c detaches and leaves the job running",

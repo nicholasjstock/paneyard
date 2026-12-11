@@ -27,8 +27,9 @@ module Orchestrator
       BASE64 = "$base64".freeze
 
       # Runner::Local's whole interface, which is all a remote runner
-      # answers: nothing here runs SQL, reads the database, or runs a command
-      # the caller chose. spec/services/orchestrator/runner/wire_spec.rb keeps
+      # answers: nothing here runs SQL or reads the database, and the one
+      # command the caller chooses is start_command's, a command session the
+      # operator queued through /mcp/admin (Runner::Command). spec/services/orchestrator/runner/wire_spec.rb keeps
       # it equal to Local's public methods. `id` is not here: a Remote names
       # itself.
       METHODS = %w[
@@ -40,6 +41,7 @@ module Orchestrator
         switch_checkout checkout_branch open_checkout_workspace
         open_session launch_agent agent_state send_prompt snapshot transcript process_alive? terminate
         close_workspace close_workspace! take_over_session notify
+        start_command command_state read_command_file
         available_models store_attachment attachments attachments_dir save_transcripts
         known_commits export_run import_run restore_transcripts
       ].freeze

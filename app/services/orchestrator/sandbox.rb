@@ -14,7 +14,8 @@ module Orchestrator
   #   - git worktrees: provisioning and removal only for repositories under the
   #     sandbox root (herdr picks where the worktree itself goes: the fake herdr
   #     beside the repository, so inside the root too);
-  #   - processes: a session pid is only signalled if it is a fake agent;
+  #   - processes: a session pid is only signalled if it is a fake agent, or
+  #     a command session's supervisor whose session is under the root;
   #   - the process backend (Runner::Process) starts only the fake agent,
   #     never a real claude or codex;
   #   - CLI transcripts: copied only for a worktree under the sandbox root,
@@ -174,7 +175,8 @@ module Orchestrator
       return RunSession.where(pid: pid.to_i.abs).exists? if real_herdr?
 
       command, _status = Open3.capture2("ps", "-o", "command=", "-p", pid.to_i.abs.to_s)
-      command.include?("fake_agent")
+      command.include?("fake_agent") ||
+        (command.include?("script/command_session") && allows_path?(command.split.last.to_s) && command.split.last.to_s.include?("/"))
     rescue SystemCallError
       false
     end

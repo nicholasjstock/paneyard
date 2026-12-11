@@ -31,8 +31,12 @@ module Orchestrator
     # ("launching") may already have created its session before flipping to
     # "running" -- summing would count that run twice and under-fill the
     # machine.
+    #
+    # A command session (CommandSession) takes none: commands have their own
+    # cap, so a long-running one never holds up an agent job.
     def occupied_run_ids
-      Run.where(status: "launching").pluck(:id) | RunSession.live.pluck(:run_id)
+      agents = Run.where.not(launcher_variant: Run::COMMAND)
+      agents.where(status: "launching").pluck(:id) | RunSession.live.where(run_id: agents.select(:id)).pluck(:run_id)
     end
 
     def in_flight

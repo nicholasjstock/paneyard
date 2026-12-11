@@ -20,7 +20,7 @@ RSpec.describe Orchestrator::Runner::Remote do
       binary = "\x00\xFFpng".b
 
       expect(runner.ping).to eq("hostname" => Socket.gethostname, "runtime_root" => runtime_root,
-          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend])
+          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend command_sessions])
       expect(runner.ping(herdr: true)["herdr"]).to include("available" => false)
       expect(runner.check_repository(path: repository)).to include("repository_path" => File.realpath(repository),
         "default_base_branch" => "main", "problems" => [])

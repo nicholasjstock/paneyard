@@ -8,13 +8,16 @@ module PaneyardPlugin
   # one sent while the agent is mid-turn waits in its inbox, and the view
   # says so, and again when the agent picks it up. `/takeover` hands over to
   # `paneyard takeover`; ctrl+c (or ctrl+d) detaches and leaves the job be.
+  #
+  # A command session (command: true) is followed the same way, its log for
+  # a transcript, until it ends; it takes no input and cannot be taken over.
   class AttachView
     # The transcript shown on attaching, before following it.
     INITIAL_LINES = 40
     # SessionMessage.provenance for a message from /mcp/admin.
     OPERATOR_MESSAGE = "[Paneyard: message relayed from the operator's session]".freeze
 
-    def initialize(client:, run_id:, workspace:, input:, out:, poll_seconds:, take_over:)
+    def initialize(client:, run_id:, workspace:, input:, out:, poll_seconds:, take_over:, command: false)
       @client = client
       @run_id = run_id
       @workspace = workspace
@@ -22,6 +25,7 @@ module PaneyardPlugin
       @out = out
       @poll_seconds = poll_seconds
       @take_over = take_over
+      @command = command
       @position = -INITIAL_LINES
       @status = nil
       @reports = nil
@@ -39,8 +43,12 @@ module PaneyardPlugin
       rescue IOError
         typed << :eof
       end
-      say dim("Attached to #{@run_id} (#{@workspace}). Type a line to send it to the job; /takeover takes it over; " \
-        "ctrl+c detaches and leaves it running.")
+      if @command
+        say dim("Attached to command #{@run_id} (#{@workspace}), following its log; ctrl+c detaches and leaves it running.")
+      else
+        say dim("Attached to #{@run_id} (#{@workspace}). Type a line to send it to the job; /takeover takes it over; " \
+          "ctrl+c detaches and leaves it running.")
+      end
 
       loop do
         return finished if poll == :over
@@ -48,9 +56,12 @@ module PaneyardPlugin
         case (line = typed.pop(timeout: @poll_seconds))
         when nil then next
         when :eof then return detached
-        when "/takeover" then return @take_over.call
         when "/detach", "/quit" then return detached
-        else send_line(line) unless line.strip.empty?
+        when "/takeover" then @command ? say(dim("(a command cannot be taken over)")) : (return @take_over.call)
+        else
+          next if line.strip.empty?
+
+          @command ? say(dim("(a command takes no input)")) : send_line(line)
         end
       end
     rescue Interrupt
@@ -82,6 +93,7 @@ module PaneyardPlugin
       session = run["session"]
       return "finished (#{run['status']})" unless session && session["live"]
       return "taken over" if session["takenOverAt"]
+      return "ended (Paneyard will mark it finished)" if @command && transcript && transcript["exited"]
       return "exited (Paneyard will mark it finished)" if transcript && transcript["exited"]
 
       transcript&.dig("agentStatus") || session["agentStatus"] || session["status"] || "unknown"
@@ -139,6 +151,11 @@ module PaneyardPlugin
     end
 
     def finished
+      if @command
+        command = @client.run(@run_id, workspace: @workspace)["command"] || {}
+        say dim("#{@run_id} is #{@status}#{", exit status #{command['exitStatus']}" unless command["exitStatus"].nil?}; nothing more to follow.")
+        return 0
+      end
       say dim("#{@run_id} is #{@status}; nothing more to follow.")
       0
     end
