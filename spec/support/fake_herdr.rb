@@ -37,3 +37,68 @@ RSpec.configure do |config|
     FileUtils.rm_rf(dir) if dir
   end
 end
+
+# Named herdr sessions (a headless run's, Orchestrator::Runner::HerdrSessions)
+# under :fake_herdr: one in-process FakeHerdr::Server per session name, on a
+# socket beside the default fake's, started and stopped as the runner asks.
+#
+#   fake_herdr_sessions.server("pyd-...").requests_for("agent.start")
+class FakeHerdrSessions
+  def initialize(dir, agent_env:)
+    @dir = dir
+    @agent_env = agent_env
+    @servers = {}
+    @started = []
+  end
+
+  attr_reader :started
+
+  def socket_path(name)
+    File.join(@dir, "#{name}.sock")
+  end
+
+  def start(name, socket_path, log: nil)
+    @started << name
+    @servers[name] = FakeHerdr::Server.new(socket_path:, agent_env: @agent_env).start
+  end
+
+  def stop(name, _socket_path)
+    @servers.delete(name)&.stop
+  end
+
+  def server(name)
+    @servers.fetch(name)
+  end
+
+  def names
+    @servers.keys
+  end
+
+  def stop_all
+    @servers.each_value(&:stop)
+    @servers.clear
+  end
+end
+
+module FakeHerdrSessionsHelper
+  def fake_herdr_sessions
+    @fake_herdr_sessions
+  end
+end
+
+RSpec.configure do |config|
+  config.include FakeHerdrSessionsHelper
+
+  config.around(:each, :fake_herdr) do |example|
+    dir = Dir.mktmpdir("hs")
+    mode = example.metadata[:fake_agent_mode] || "manual"
+    @fake_herdr_sessions = FakeHerdrSessions.new(dir, agent_env: { "FAKE_AGENT_MODE" => mode, "FAKE_AGENT_WORK_SECONDS" => "0.6" })
+    Orchestrator::Runner::HerdrSessions.fake = @fake_herdr_sessions
+    example.run
+  ensure
+    Orchestrator::Runner::HerdrSessions.fake = nil
+    Orchestrator::Runner::HerdrSessions.sockets.clear
+    @fake_herdr_sessions&.stop_all
+    FileUtils.rm_rf(dir) if dir
+  end
+end

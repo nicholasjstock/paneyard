@@ -60,6 +60,25 @@ class RunSession < ApplicationRecord
   # True once herdr no longer knows the pane, which is the one signal that
   # cannot be recovered from -- the operator closed it by hand, or the whole
   # herdr server restarted.
+  # Lives in its own named herdr session (a headless run), which
+  # `herdr session attach <name>` opens.
+  def headless?
+    herdr_session.present?
+  end
+
+  # A headless session in a named herdr session other runs share: ending it
+  # closes only its own herdr workspace, never the shared session.
+  def shared_herdr_session?
+    Orchestrator::JobConfig.shared_herdr_session_name?(herdr_session)
+  end
+
+  # The operator took this process-backend session over in their own
+  # terminal (`paneyard takeover`): its process was stopped on purpose, and the
+  # session stays open until they close it.
+  def taken_over?
+    taken_over_at.present?
+  end
+
   def pane_gone?
     herdr_pane_id.blank?
   end

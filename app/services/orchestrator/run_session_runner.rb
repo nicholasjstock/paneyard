@@ -10,12 +10,14 @@ module Orchestrator
   #
   # Accepted trade-off, unchanged from the original interactive-mode work: a
   # real interactive TUI's output is human-rendered, not structured JSON, so
-  # there is no cost/usage/token accounting for a session. That was only ever
-  # recoverable from `--print --output-format stream-json`, which is exactly
-  # the mode this design abandons in order to let an operator watch the real
-  # thing. Do not treat missing cost data as a bug. (The one thing that IS
-  # recoverable is the CLI's own session id, which herdr reports via
-  # agent.get's agent_session -- see #refresh!.)
+  # there is no cost/usage/token accounting for a herdr session. That was only
+  # ever recoverable from `--print --output-format stream-json`, which is
+  # exactly the mode the herdr backend abandons in order to let an operator
+  # watch the real thing. Do not treat missing cost data there as a bug. (The
+  # one thing that IS recoverable is the CLI's own session id, which herdr
+  # reports via agent.get's agent_session -- see #refresh!.) The process
+  # backend (docs/process-backend.md) runs that stream-json mode, and its
+  # runner reports usage with the agent state, which #refresh! records.
   module RunSessionRunner
     module_function
 
@@ -47,11 +49,13 @@ module Orchestrator
       capability_token, digest = RunSession.issue_capability
       session = run.run_sessions.create!(
         driver: run.launcher_variant, model: run.model.presence || DefaultModels.for(run.launcher_variant),
-        status: "starting", capability_token_digest: digest
+        status: "starting", capability_token_digest: digest, herdr_session: (herdr_session_name(run) if run.headless?)
       )
 
       begin
         runner = runner_for(session)
+        require_headless_support!(runner, run) if run.headless?
+        require_process_support!(runner, run) if run.process_backend?
         # herdr makes the worktree and its workspace in one call; both are
         # recorded before anything else, so a launch that fails -- or a worker
         # that dies mid-launch -- still leaves a pane to read, a workspace to
@@ -79,6 +83,8 @@ module Orchestrator
         session.with_lock do
           session.update!(pid: launched.fetch("pid"), lost_prompts: launched.fetch("lost_prompts"),
             started_at: Time.current, last_seen_at: Time.current,
+            # The process backend knows it by now (Runner::Process.launch).
+            **(launched["cli_session_id"].present? ? { cli_session_id: launched["cli_session_id"] } : {}),
             **(session.status == "starting" ? { status: "running" } : {}))
         end
         session
@@ -96,6 +102,38 @@ module Orchestrator
         )
         raise
       end
+    end
+
+    # A headless run's named herdr session: the shared one its caller named
+    # (queue_run's herdrSession), else its own, short, since herdr's socket
+    # path under it has to fit a Unix socket's ~108 bytes (HerdrSessions).
+    def herdr_session_name(run)
+      return run.shared_herdr_session if run.shared_herdr_session
+
+      "#{JobConfig::RUN_HERDR_SESSION_PREFIX}#{run.run_id.delete_prefix('run-').downcase.gsub(/[^a-z0-9-]/, '-')}".first(40)
+    end
+
+    # A remote runner running older code would not know what to do with a
+    # herdr_session: say so instead of failing somewhere obscure.
+    # A shared session needs a runner that closes only the run's own
+    # workspace in it, where an older one would stop the whole session.
+    def require_headless_support!(runner, run)
+      capabilities = Array(runner.ping["capabilities"])
+      unless capabilities.include?("herdr_sessions")
+        raise Runner::LaunchError, "runner #{run.runner.name} does not support headless runs (named herdr sessions); " \
+          "update Paneyard there, or queue the run in interactive mode"
+      end
+      return if run.shared_herdr_session.nil? || capabilities.include?("shared_herdr_sessions")
+
+      raise Runner::LaunchError, "runner #{run.runner.name} does not support shared herdr sessions " \
+        "(herdrSession #{run.shared_herdr_session}); update Paneyard there, or queue the run without herdrSession"
+    end
+
+    def require_process_support!(runner, run)
+      return if Array(runner.ping["capabilities"]).include?("process_backend")
+
+      raise Runner::LaunchError, "runner #{run.runner.name} does not support the process backend; update Paneyard there, " \
+        "or queue the run with backend herdr"
     end
 
     # A resumed CLI that cannot find its conversation exits at once -- both
@@ -138,7 +176,12 @@ module Orchestrator
         layout: WorkspaceLayout.for(run.workspace),
         herdr_workspace_id: session.herdr_workspace_id,
         herdr_tab_id: session.herdr_tab_id,
-        herdr_pane_id: session.herdr_pane_id
+        herdr_pane_id: session.herdr_pane_id,
+        # A headless run's named herdr session (Runner::HerdrSessions); absent
+        # otherwise, so an interactive spec is what it always was.
+        **(session.herdr_session.present? ? { herdr_session: session.herdr_session } : {}),
+        # Likewise the process backend (Runner::Process), only when chosen.
+        **(run.process_backend? ? { backend: run.backend } : {})
       }
     end
 
@@ -169,6 +212,22 @@ module Orchestrator
     rescue StandardError => error
       Rails.logger.warn("[RunSessionRunner] could not keep the last screen of #{session.herdr_pane_id}: #{error.message}")
       nil
+    end
+
+    # Reads a process-backend session's cost and tokens one last time, once
+    # its CLI is stopped and its stream is final. refresh! records usage only
+    # when the reconciler (every 30 s) or a message looks at the session, so
+    # without this a job that ends itself between two looks keeps the usage of
+    # the last look: nothing at all for a short job, and never its last turns.
+    # A herdr session reports none, and is not asked. Best effort, like
+    # keep_last_screen!.
+    def keep_usage!(session)
+      return unless session.run.process_backend? && !session.pane_gone?
+
+      usage = runner_for(session).agent_state(session.herdr_pane_id)&.fetch("usage", nil)
+      session.update!(usage:) if usage.present?
+    rescue StandardError => error
+      Rails.logger.warn("[RunSessionRunner] could not keep the usage of #{session.herdr_pane_id}: #{error.message}")
     end
 
     # Has the runner copy the CLI's own conversation transcripts from this
@@ -239,10 +298,15 @@ module Orchestrator
     # was about to launch the CLI into that now-deleted directory (it exits
     # at once; herdr never sees it start). start!'s own rescue already fails
     # a launch that goes wrong.
+    #
+    # A session the operator took over (take_over!) is theirs: its process
+    # was stopped on purpose, so it is left alone until they close it.
     def refresh!(session)
       return session if session.ended?
+      return session if session.taken_over?
       return session if session.status == "starting" && session.created_at > STARTING_GRACE.ago
       return mark_pane_lost!(session) if session.pane_gone?
+      return time_out!(session) if timed_out?(session)
 
       # Raises Runner::Unreachable if herdr never answered at all -- a socket
       # blip or a restart, not confirmation the pane is gone -- so that
@@ -253,10 +317,14 @@ module Orchestrator
       agent = runner_for(session).agent_state(session.herdr_pane_id)
       return mark_pane_lost!(session) if agent.nil?
 
+      previous_status = session.agent_status
       attributes = { agent_status: agent["agent_status"], last_seen_at: Time.current }
       cli_session_id = agent["cli_session_id"]
       attributes[:cli_session_id] = cli_session_id if cli_session_id.present?
+      # Cost and tokens, which only a process-backend session reports.
+      attributes[:usage] = agent["usage"] if agent["usage"].present?
       session.update!(**attributes)
+      notify_blocked(session) if session.headless? && agent["agent_status"] == "blocked" && previous_status != "blocked"
 
       # The pane is alive but the process behind it is gone: the operator
       # quit the CLI, or it crashed. Either way the run is over and its slot
@@ -265,10 +333,34 @@ module Orchestrator
       session
     end
 
+    # The caller's timeoutMinutes (JobConfig; headless runs get a default):
+    # a session still holding its slot that long is ended. Not one already
+    # finishing itself through job_finished.
+    def timed_out?(session)
+      minutes = session.run.timeout_minutes
+      minutes && session.started_at && session.finalization_requested_at.nil? && session.started_at < minutes.minutes.ago
+    end
+
+    def time_out!(session)
+      minutes = session.run.timeout_minutes
+      summary = "Paneyard ended this session: it was still holding its slot #{minutes} minutes after it started " \
+        "(timeoutMinutes #{minutes}). Its worktree and branch are kept by the usual rules; reopen the run to carry on."
+      session.run.checkpoints.create!(run_session: session, outcome: "failed", summary:)
+      finish!(session, outcome: "failed", result: summary)
+    end
+
     def snapshot(session, lines: 60, source: "recent")
       return nil if session.pane_gone?
 
       runner_for(session).snapshot(session.herdr_pane_id, lines:, source:)
+    end
+
+    # A process-backend session's transcript from position `from` on
+    # (Runner::Process.transcript), read on the run's runner.
+    def transcript(session, from:)
+      return nil if session.pane_gone?
+
+      runner_for(session).transcript(session.herdr_pane_id, from:)
     end
 
     # Ends the session for real. An interactive CLI never exits on its own
@@ -283,6 +375,7 @@ module Orchestrator
     def finish!(session, outcome:, result: nil, close_workspace: true)
       keep_last_screen!(session)
       kill_process(session)
+      keep_usage!(session)
       close_herdr_workspace(session) if close_workspace
       keep_transcripts!(session)
       # ended_at is what actually frees the slot; status is only descriptive,
@@ -309,7 +402,15 @@ module Orchestrator
     end
 
     def close_herdr_workspace(session)
-      runner_for(session).close_workspace(session.herdr_workspace_id) if session.herdr_workspace_id.present?
+      runner_for(session).close_workspace(session.herdr_workspace_id, **workspace_owner(session)) if session.herdr_workspace_id.present?
+    end
+
+    # What the runner needs to close a session's herdr workspace safely: in a
+    # shared named session, the run's worktree, so that an id the session
+    # kept is closed only while it is still that worktree's workspace and
+    # never another job's (Runner::Local#close_workspace!).
+    def workspace_owner(session)
+      session.shared_herdr_session? ? { path: session.run.target_root } : {}
     end
 
     # The agent pane is gone, but the rest of its herdr workspace may not be:
@@ -352,6 +453,38 @@ module Orchestrator
         body: session.run.task.to_s.truncate(140),
         sound: outcome == "done" ? "done" : "request"
       )
+    end
+
+    # Nobody watches a headless session, so one that stops at a question or
+    # approval prompt (herdr's agent status "blocked") would wait unseen:
+    # tell the operator's own herdr, once each time it becomes blocked.
+    # Best effort, like every notification.
+    def notify_blocked(session)
+      runner_for(session).notify(
+        title: "Run #{session.run.run_id} is waiting for you",
+        body: "Headless: herdr session attach #{session.herdr_session}. #{session.run.task.to_s.truncate(100)}",
+        sound: "request"
+      )
+    rescue StandardError => error
+      Rails.logger.warn("[RunSessionRunner] could not notify that #{session.run.run_id} is blocked: #{error.message}")
+    end
+
+    # `paneyard takeover`: the operator takes a live process-backend session
+    # over in their own terminal. The runner stops its process and answers
+    # with the command that resumes its conversation interactively; the
+    # session stays open (slot, capability, worktree) and is marked taken
+    # over, so refresh! no longer treats the stopped process as lost. The
+    # operator closes it when they are done, as any session. A herdr
+    # session's runner refuses (it is attached with herdr).
+    def take_over!(session)
+      raise Error, "session #{session.id} is not live" unless session.live?
+      raise Error, "session #{session.id} has no process session" if session.pane_gone?
+
+      keep_last_screen!(session)
+      taken = runner_for(session).take_over_session(session.herdr_pane_id)
+      keep_usage!(session)
+      session.update!(taken_over_at: Time.current, agent_status: "idle", cli_session_id: taken["cli_session_id"], last_seen_at: Time.current)
+      taken
     end
 
     def runner_for(session)

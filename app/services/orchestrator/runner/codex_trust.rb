@@ -27,27 +27,29 @@ module Orchestrator
       end
 
       def trust_in!(dir, config_path)
-        text = File.exist?(config_path) ? File.read(config_path) : ""
+        ConfigFile.update!(config_path) { |text| trusted_text(text.to_s, dir) }
+      end
+
+      # The config with the folder trusted, or nil when it needs no change.
+      def trusted_text(text, dir)
         lines = text.lines
         quoted = dir.to_json
         header = /\A\s*\[\s*projects\s*\.\s*#{Regexp.escape(quoted)}\s*\]\s*(#.*)?\z/
         start = lines.index { |line| line.match?(header) }
-        return false if start.nil? && text.include?(quoted)
+        return nil if start.nil? && text.include?(quoted)
 
         trusted = %(trust_level = "trusted"\n)
         if start
           finish = (start + 1...lines.size).find { |i| lines[i].lstrip.start_with?("[") } || lines.size
           key = (start + 1...finish).find { |i| lines[i].match?(/\A\s*trust_level\s*=/) }
-          return false if key && lines[key].match?(/\A\s*trust_level\s*=\s*"trusted"\s*(#.*)?\z/)
+          return nil if key && lines[key].match?(/\A\s*trust_level\s*=\s*"trusted"\s*(#.*)?\z/)
 
           key ? lines[key] = trusted : lines.insert(start + 1, trusted)
-          text = lines.join
+          lines.join
         else
           text += "\n" unless text.empty? || text.end_with?("\n")
-          text += "\n[projects.#{quoted}]\n#{trusted}"
+          text + "\n[projects.#{quoted}]\n#{trusted}"
         end
-        ConfigFile.replace!(config_path, text)
-        true
       end
 
       # The config this process's environment names, created if need be, and

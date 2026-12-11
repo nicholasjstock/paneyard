@@ -17,6 +17,14 @@ class Run < ApplicationRecord
   ]
 
   LAUNCHER_VARIANTS = %w[claude codex].freeze
+  # How its session runs (Orchestrator::JobConfig): in the operator's herdr
+  # like any run, or headless, in a dedicated named herdr session of its own
+  # that nobody sees until they attach to it.
+  EXECUTION_MODES = %w[interactive headless].freeze
+  # What ends it: the operator, after review (the default), or the session
+  # itself through job_finished, handing off a local candidate without any
+  # push or merge (local_handoff, which the caller authorizes when queuing).
+  FINISH_POLICIES = %w[operator_review local_handoff].freeze
   # queued          -- created, waiting for a concurrency slot
   # launching       -- claimed by the dispatcher; worktree/session coming up
   # running         -- a live session owns it
@@ -55,6 +63,10 @@ class Run < ApplicationRecord
   # look like a flag.
   validates :model, format: { with: %r{\A[A-Za-z0-9][\w.:/\[\]@-]*\z} }, allow_blank: true
   validates :status, inclusion: { in: STATUSES }
+  validates :execution_mode, inclusion: { in: EXECUTION_MODES }
+  validates :finish_policy, inclusion: { in: FINISH_POLICIES }
+  validates :expected_base_sha, format: { with: /\A\h{7,64}\z/ }, allow_blank: true
+  validate :job_config_is_a_hash
   validate :launch_artifacts_are_safe
   # queue_run's `after` (Orchestrator::RunDependencies): run_ids whose work
   # must be merged into this run's base branch before it first launches.
@@ -113,6 +125,52 @@ class Run < ApplicationRecord
     run_sessions.order(created_at: :desc).first
   end
 
+  def headless?
+    execution_mode == "headless"
+  end
+
+  def local_handoff?
+    finish_policy == "local_handoff"
+  end
+
+  # The caller's own instructions for the agent's prompt (RunPrompt), if any.
+  def instructions
+    job_config["instructions"].presence
+  end
+
+  # Worktree paths or globs local_handoff saves beside the run's runtime
+  # files before the worktree can go.
+  def artifact_patterns
+    Array(job_config["artifacts"])
+  end
+
+  # How many more successors a local handoff may queue: each one gets one
+  # fewer, so an authorized chain always ends.
+  def successor_budget
+    job_config["successors"].to_i
+  end
+
+  # A headless run's shared named herdr session (queue_run's herdrSession),
+  # or nil for a pyd-<run> session of its own.
+  def shared_herdr_session
+    job_config["herdr_session"].presence
+  end
+
+  # Which backend runs its session (Orchestrator::SessionBackend): herdr, or
+  # process (docs/process-backend.md), chosen when it was queued.
+  def backend
+    job_config["backend"].presence || Orchestrator::SessionBackend::DEFAULT
+  end
+
+  def process_backend?
+    backend == "process"
+  end
+
+  # Past this long, RunSessionRunner.refresh! ends the session as failed.
+  def timeout_minutes
+    job_config["timeout_minutes"].presence&.to_i
+  end
+
   def managed_worktree?
     worktree_name.present?
   end
@@ -158,6 +216,10 @@ class Run < ApplicationRecord
 
   def default_runner
     self.runner ||= RegisteredRunner.local
+  end
+
+  def job_config_is_a_hash
+    errors.add(:job_config, "must be an object") unless job_config.is_a?(Hash)
   end
 
   def dependency_run_ids_are_a_list

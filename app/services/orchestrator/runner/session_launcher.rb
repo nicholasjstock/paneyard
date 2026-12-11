@@ -24,8 +24,19 @@ module Orchestrator
       PID_POLL_ATTEMPTS = 40
       PID_POLL_INTERVAL_SECONDS = 0.25
       CODEX_TRUST_PROMPT_GRACE_SECONDS = 2
-      SHELL_POLL_ATTEMPTS = 80
+      # How long the pane's shell gets to reach an idle prompt. Normally
+      # about 0.5 s, but measured at 13-19 s on a nearly full disk under IO
+      # pressure (pyenv-rehash, starship init, compinit), which the old 20 s
+      # cap turned into failed launches. The wait ends before agent.start, so
+      # herdr's own 30 s startup timeout is not yet running; a remote runner's
+      # launch_agent call allows Runner::Remote::SLOW_READ_TIMEOUT.
+      SHELL_SETTLE_TIMEOUT_SECONDS = 90
+      # Settling that took longer than this is logged, so slow shells show up
+      # before they fail launches.
+      SHELL_SLOW_SETTLE_SECONDS = 10
       SHELL_POLL_INTERVAL_SECONDS = 0.25
+      # How much of each foreground command a failed settle quotes.
+      SHELL_FOREGROUND_ARGV_CHARS = 120
       # herdr rejects agent.start unless the target pane is idle at its own
       # prompt, so one clear sample is not enough: the operator's shell rc files
       # run in bursts with idle gaps between them, and a single idle reading can
@@ -237,7 +248,7 @@ module Orchestrator
         return if group_id.nil? || group_id == info["shell_pid"]
         raise LaunchError, "will not signal process group #{group_id} in pane #{pane_id} to restart #{kind}" unless Sandbox.allows_signal?(group_id)
 
-        Process.kill("SIGTERM", -group_id)
+        ::Process.kill("SIGTERM", -group_id)
       rescue Errno::ESRCH
         nil
       end
@@ -316,25 +327,53 @@ module Orchestrator
       end
 
       def wait_for_available_shell!(pane_id)
+        started = monotonic_now
         stable = 0
-        SHELL_POLL_ATTEMPTS.times do
-          if shell_idle?(pane_id)
+        last = nil
+        loop do
+          last = shell_sample(pane_id)
+          if last[:idle]
             stable += 1
-            return true if stable >= SHELL_STABLE_SAMPLES
+            if stable >= SHELL_STABLE_SAMPLES
+              waited = monotonic_now - started
+              if waited > SHELL_SLOW_SETTLE_SECONDS
+                Rails.logger.warn("[SessionLauncher] pane #{pane_id} took #{waited.round(1)} s to settle at an idle " \
+                                  "shell prompt (usually under a second): the shell's startup is slow on this machine")
+              end
+              return true
+            end
           else
             stable = 0
           end
+          break if monotonic_now - started >= SHELL_SETTLE_TIMEOUT_SECONDS
+
           sleep SHELL_POLL_INTERVAL_SECONDS
         end
-        raise LaunchError, "pane #{pane_id} never settled at an idle shell prompt"
+        raise LaunchError, "pane #{pane_id} never settled at an idle shell prompt in #{SHELL_SETTLE_TIMEOUT_SECONDS} s; " \
+                           "#{shell_holder(last)}"
       end
 
-      def shell_idle?(pane_id)
+      def monotonic_now = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+
+      # One pane.process_info reading: whether the shell alone holds the
+      # foreground, with what does hold it, or the error that came back instead.
+      def shell_sample(pane_id)
         info = Herdr.pane_process_info(pane_id)
         foreground = Array(info["foreground_processes"])
-        foreground.one? && foreground.first["pid"] == info["shell_pid"]
-      rescue Herdr::Error
-        false
+        { idle: foreground.one? && foreground.first["pid"] == info["shell_pid"], foreground: }
+      rescue Herdr::Error => error
+        { idle: false, error: error.message }
+      end
+
+      def shell_holder(sample)
+        return "pane.process_info kept failing: #{sample[:error]}" if sample[:error]
+
+        commands = sample[:foreground].map do |process|
+          argv = Array(process["argv"]).map(&:to_s)
+          command = argv.any? ? argv.join(" ") : process["name"].to_s.presence || "pid #{process["pid"]}"
+          command.truncate(SHELL_FOREGROUND_ARGV_CHARS)
+        end
+        commands.any? ? "foreground: #{commands.join(", ")}" : "foreground: (no processes reported)"
       end
 
       # Sends the prompt, once. Returns { seconds:, timed_out: } for
@@ -352,8 +391,8 @@ module Orchestrator
       # (Herdr::Unreachable for a missing or refused socket) still fails the
       # launch at once.
       def deliver_prompt(pane_id, text, run_id:)
-        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        seconds = -> { (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(1) }
+        started = monotonic_now
+        seconds = -> { (monotonic_now - started).round(1) }
         Herdr.agent_prompt(pane_id, text)
         { seconds: seconds.call, timed_out: false }
       rescue Herdr::TimedOut => error
@@ -436,8 +475,8 @@ module Orchestrator
       # above, and the launch goes ahead as it does there.
       def submit_prompt_if_unsent!(pane_id, run_id:, prompt: nil)
         prompt_note = prompt_timing(prompt)
-        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        elapsed = -> { (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(1) }
+        started = monotonic_now
+        elapsed = -> { (monotonic_now - started).round(1) }
         history = []
         window = sample_prompt_status(pane_id, PROMPT_SUBMIT_POLL_ATTEMPTS, first_sleep: false)
         history.concat(window)

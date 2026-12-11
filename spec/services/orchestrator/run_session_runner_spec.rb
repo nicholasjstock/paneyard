@@ -33,7 +33,9 @@ RSpec.describe Orchestrator::RunSessionRunner do
   # refuses to launch an agent into.
   def busy_shell_info(shell_pid: 100)
     { "shell_pid" => shell_pid, "foreground_process_group_id" => 301,
-      "foreground_processes" => [ { "pid" => 301, "name" => "bash" } ] }
+      "foreground_processes" => [
+        { "pid" => 301, "name" => "bash", "argv" => [ "bash", "/home/op/.pyenv/libexec/pyenv-rehash" ] }
+      ] }
   end
 
   # A pane with the launched agent holding the foreground; its process group is
@@ -270,12 +272,12 @@ RSpec.describe Orchestrator::RunSessionRunner do
     end
 
     it "fails the session when the pane never settles at an idle shell" do
-      stub_const("Orchestrator::Runner::SessionLauncher::SHELL_POLL_ATTEMPTS", 2)
+      stub_const("Orchestrator::Runner::SessionLauncher::SHELL_SETTLE_TIMEOUT_SECONDS", 0)
       stub_successful_launch
       allow(Orchestrator::Runner::Herdr).to receive(:pane_process_info).and_return(busy_shell_info)
 
-      expect { described_class.start!(run) }
-        .to raise_error(Orchestrator::Runner::LaunchError, /never settled at an idle shell/)
+      expect { described_class.start!(run) }.to raise_error(Orchestrator::Runner::LaunchError,
+        "pane w9:p1 never settled at an idle shell prompt in 0 s; foreground: bash /home/op/.pyenv/libexec/pyenv-rehash")
 
       expect(Orchestrator::Runner::Herdr).not_to have_received(:agent_start)
       expect(run.run_sessions.sole).to have_attributes(status: "failed", outcome: "failed")

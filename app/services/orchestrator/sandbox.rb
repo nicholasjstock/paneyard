@@ -15,6 +15,8 @@ module Orchestrator
   #     sandbox root (herdr picks where the worktree itself goes: the fake herdr
   #     beside the repository, so inside the root too);
   #   - processes: a session pid is only signalled if it is a fake agent;
+  #   - the process backend (Runner::Process) starts only the fake agent,
+  #     never a real claude or codex;
   #   - CLI transcripts: copied only for a worktree under the sandbox root,
   #     and a moved run's written into a CLI's config only when that config
   #     is under the root too (Runner::Transcripts.restore);
@@ -140,6 +142,26 @@ module Orchestrator
 
     def normalize_url(url)
       url.to_s.strip.delete_suffix("/")
+    end
+
+    # A headless run's named herdr session (Runner::HerdrSessions) is a real
+    # herdr server, so a sandbox starts or stops one only with real herdr
+    # opted in; otherwise it uses fake ones under its root.
+    def guard_real_herdr_session!
+      return if !enabled? || real_herdr?
+
+      raise Violation, "sandbox refuses to start or stop a real named herdr session without --real-herdr"
+    end
+
+    # A process-backend session (Runner::Process) runs the CLI itself, so a
+    # sandbox lets it run only the fake agent unless real herdr -- which is
+    # also the opt-in to real model use -- was asked for. `argv` is the
+    # command it would run.
+    def guard_process_agent!(argv, driver)
+      return if !enabled? || real_herdr?
+      return if Array(argv).any? { |part| File.basename(part.to_s) == "fake_agent" }
+
+      raise Violation, "sandbox refuses to start a real #{driver} process without --real-herdr"
     end
 
     # Only a process started by the fake herdr may be signalled: a copied

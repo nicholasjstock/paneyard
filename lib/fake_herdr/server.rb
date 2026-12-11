@@ -157,7 +157,7 @@ module FakeHerdr
       @mutex.synchronize do
         case method
         when "workspace.create" then workspace_create(params)
-        when "workspace.get" then { "workspace" => workspace!(params["workspace_id"]).except(:panes) }
+        when "workspace.get" then { "workspace" => workspace_info(workspace!(params["workspace_id"])) }
         when "workspace.focus" then workspace!(params["workspace_id"]) && {}
         when "workspace.close" then workspace_close(params["workspace_id"])
         when "tab.create" then tab_create(params)
@@ -478,6 +478,16 @@ module FakeHerdr
       Process.kill("TERM", -agent[:pid])
     rescue Errno::ESRCH, Errno::EPERM
       nil
+    end
+
+    # As herdr 0.9.3 answers workspace.get: a worktree's workspace says which
+    # checkout it is.
+    def workspace_info(workspace)
+      info = workspace.except(:panes)
+      return info unless workspace[:path]
+
+      info.merge("worktree" => { "checkout_path" => File.realpath(workspace[:path]), "repo_root" => workspace[:repository],
+                                 "is_linked_worktree" => workspace[:linked] == true })
     end
 
     def workspace!(workspace_id)

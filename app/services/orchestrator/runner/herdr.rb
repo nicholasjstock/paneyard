@@ -156,7 +156,12 @@ module Orchestrator
       # fake herdr, whatever HERDR_SOCKET_PATH it inherited -- a run session's
       # shell has the operator's real socket in it -- unless it was started
       # with --real-herdr.
+      #
+      # Inside HerdrSessions.within, the named session's own socket instead:
+      # a headless run's session (HerdrSessions follows the same sandbox rule).
       def socket_path
+        session_socket = HerdrSessions.current_socket
+        return session_socket if session_socket
         return Sandbox.herdr_socket_path if Sandbox.enabled? && !Sandbox.real_herdr?
 
         ENV["HERDR_SOCKET_PATH"].presence || File.expand_path("~/.config/herdr/herdr.sock")
@@ -172,6 +177,18 @@ module Orchestrator
         return if error.nil? || error["code"] == "workspace_not_found"
 
         raise Error, error["message"] || "herdr could not close workspace"
+      end
+
+      # The workspace as herdr has it now, nil when it has none by that id.
+      # A worktree's workspace carries worktree.checkout_path (confirmed live
+      # on 0.9.3).
+      def workspace_get(workspace_id)
+        response = request("workspace.get", workspace_id:)
+        error = response["error"]
+        return response.dig("result", "workspace") if error.nil?
+        return nil if error["code"] == "workspace_not_found"
+
+        raise Error, error["message"] || "herdr could not read workspace #{workspace_id}"
       end
 
       def workspace_create(cwd:, label:, focus: false)
@@ -266,9 +283,11 @@ module Orchestrator
 
       # Best-effort desktop notification. A failure here must never take down
       # the caller's real work (finishing a run, publishing a PR), so unlike
-      # every other method this one swallows its error.
+      # every other method this one swallows its error. Truthy when herdr
+      # took it, nil when it did not (Runner::Local#notify logs that once).
       def notify(title:, body: nil, sound: "done")
-        request("notification.show", title: Sandbox.label(title), body:, sound:)
+        response = request("notification.show", title: Sandbox.label(title), body:, sound:)
+        response unless response.key?("error")
       rescue Error
         nil
       end
@@ -285,7 +304,7 @@ module Orchestrator
       def request(method, timeout: REQUEST_TIMEOUT_SECONDS, **params)
         id = "paneyard:#{method}:#{SecureRandom.hex(4)}"
         Timeout.timeout(timeout) do
-          socket = UNIXSocket.new(socket_path)
+          socket = connect(socket_path)
           begin
             socket.write("#{JSON.generate(id:, method:, params:)}\n")
             line = socket.gets
@@ -302,6 +321,16 @@ module Orchestrator
         raise TimedOut, "herdr #{method} timed out after #{timeout}s"
       rescue JSON::ParserError => e
         raise Unreachable, "herdr sent an unparseable response to #{method}: #{e.message}"
+      end
+
+      # A path longer than the platform's sun_path (104 bytes on macOS, 108 on
+      # Linux) is an ArgumentError from Ruby, not an Errno: no herdr can be
+      # listening there, so it is Unreachable like a missing socket. A
+      # scratch HOME under macOS's /private/var/folders/.../T/ is long enough.
+      def connect(path)
+        UNIXSocket.new(path)
+      rescue ArgumentError => e
+        raise Unreachable, "herdr is not running (#{e.message}: #{path})"
       end
     end
   end

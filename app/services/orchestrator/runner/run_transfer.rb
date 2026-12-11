@@ -410,7 +410,7 @@ module Orchestrator
             end
           rescue Timeout::Error
             begin
-              Process.kill("KILL", -process.pid)
+              ::Process.kill("KILL", -process.pid)
             rescue Errno::ESRCH
               nil
             end

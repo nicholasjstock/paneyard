@@ -2,6 +2,7 @@
 # The entry point for every command in herdr-plugin.toml.
 #
 #   bin/herdr-plugin pane <entrypoint>   open one of the plugin's popups (no Ruby needed)
+#   bin/herdr-plugin config-dir          print the directory whose .env it reads
 #   bin/herdr-plugin <command>           anything else: see lib/paneyard_plugin/cli.rb
 #
 # An installed plugin carries its own Ruby and production bundle. `plugin link`
@@ -26,7 +27,27 @@ suitable() {
     "$1" -e "exit(Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('$want') ? 0 : 1)" >/dev/null 2>&1
 }
 
-config_dir=${HERDR_PLUGIN_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr/plugins/config/${HERDR_PLUGIN_ID:-paneyard}}
+# Where the .env is: as PaneyardPlugin::Paths works it out (herdr's
+# directories inside herdr, or for an install that started as a herdr plugin;
+# otherwise Paneyard's own XDG ones).
+holds_instance() {
+  [ -f "$1/url" ] || ls "$1"/storage/*.sqlite3 >/dev/null 2>&1
+}
+plugin_id=${HERDR_PLUGIN_ID:-paneyard}
+config_home=${XDG_CONFIG_HOME:-$HOME/.config}
+state_home=${XDG_STATE_HOME:-$HOME/.local/state}
+if [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
+  config_dir=$HERDR_PLUGIN_CONFIG_DIR
+elif env | grep -q '^HERDR_PLUGIN_[A-Za-z0-9_]*=.' ||
+  { ! holds_instance "$state_home/$plugin_id" && holds_instance "$state_home/herdr/plugins/$plugin_id"; }; then
+  config_dir=$config_home/herdr/plugins/config/$plugin_id
+else
+  config_dir=$config_home/$plugin_id
+fi
+if [ "${1:-}" = "config-dir" ]; then
+  echo "$config_dir"
+  exit 0
+fi
 configured=${PANEYARD_RUBY:-}
 if [ -z "$configured" ] && [ -f "$config_dir/.env" ]; then
   configured=$(sed -nE "s/^(export[[:space:]]+)?PANEYARD_RUBY=[\"']?([^\"'#]*)[\"']?.*/\\2/p" "$config_dir/.env" | tail -n 1 | sed 's/[[:space:]]*$//')

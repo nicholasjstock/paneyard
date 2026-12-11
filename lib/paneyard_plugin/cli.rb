@@ -24,11 +24,23 @@ module PaneyardPlugin
     LOBBY_KEYS = ("a".."p").to_a.freeze
 
     USAGE = <<~TEXT.freeze
-      Usage: bin/herdr-plugin <command>
+      Usage: paneyard <command>   (bin/paneyard, or bin/herdr-plugin inside herdr)
 
         startup      start Paneyard if it is not running ([[startup]])
         start | restart | stop | status
+                     the daemon, detached; no herdr needed (state: `status` says where)
+        setup [--yes]
+                     register Paneyard's /mcp/admin with Claude Code and Codex at user scope
+                     (`claude mcp add`, `codex mcp add`), showing what it will change first
+        service install | uninstall
+                     start Paneyard at every login: a systemd user unit (Linux) or a
+                     launchd agent (macOS) that runs `paneyard start`
         url          print the daemon's base URL
+        attach RUN   watch a process-backend job live (transcript, status, reports) without
+                     stopping it; a line typed is sent to the job, /takeover takes it over,
+                     ctrl+c detaches and leaves it running
+        takeover RUN take over a process-backend job: stop its headless agent and resume
+                     its conversation interactively in this terminal
         mcp-url      print /mcp/admin's URL (and show it as a herdr notification)
         menu-ui | queue-ui | runs-ui | lobby-ui | project-ui | report-ui | close-ui | layout-ui | setup-ui | mcp-ui
                      the interactive popups behind the plugin's actions
@@ -38,11 +50,17 @@ module PaneyardPlugin
       new(env:).call(argv)
     end
 
-    def initialize(env: ENV, out: $stdout, input: $stdin)
+    # How often `paneyard attach` reads the job again.
+    ATTACH_POLL_SECONDS = 1.0
+
+    def initialize(env: ENV, out: $stdout, input: $stdin, exec: nil, poll_seconds: ATTACH_POLL_SECONDS)
       @env = env
       @out = out
       @in = input
       @paths = Paths.new(env:)
+      # How takeover hands this terminal to the resumed CLI (specs replace it).
+      @exec = exec || ->(cwd, command, args) { Dir.chdir(cwd) { Kernel.exec(command, *args) } }
+      @poll_seconds = poll_seconds
     end
 
     def call(argv)
@@ -53,6 +71,8 @@ module PaneyardPlugin
       when "stop" then stop
       when "status" then status
       when "url" then puts(base_url)
+      when "attach" then attach(argv[1])
+      when "takeover" then takeover(argv[1])
       when "mcp-url" then mcp_url
       when "menu-ui" then interactive { menu_ui }
       when "queue-ui" then interactive { queue_ui }
@@ -63,6 +83,8 @@ module PaneyardPlugin
       when "close-ui" then interactive { this_run_ui(:close) }
       when "layout-ui" then interactive { layout_ui }
       when "setup-ui", "mcp-ui" then interactive { mcp_ui }
+      when "setup" then setup(argv.drop(1))
+      when "service" then service(argv[1])
       else
         @out.puts USAGE
         command.empty? || %w[help -h --help].include?(command) ? 0 : 2
@@ -84,6 +106,63 @@ module PaneyardPlugin
       result = daemon.ensure_running
       report(result)
       announce(result)
+    end
+
+    # `paneyard attach <run>`: a live view of a process-backend job that
+    # leaves it running. Everything comes through get_run (transcriptFrom:
+    # the transcript by position, so a job on a remote runner works too):
+    # new transcript lines, the agent's status as it changes, and each new
+    # report. A line typed is sent with send_session_message, as the job's
+    # next input; /takeover is `paneyard takeover`; ctrl+c or ctrl+d
+    # detaches. A herdr-backend job is taken over as before (take_over_session
+    # says to attach to it with herdr).
+    def attach(run_id)
+      raise Error, "usage: paneyard attach <run-id>" if run_id.to_s.strip.empty?
+
+      client = connect!
+      workspace = live_run_workspace(client, run_id)
+      run = client.run(run_id, workspace:)
+      return take_over!(client, run_id, workspace) unless run["backend"] == "process"
+
+      AttachView.new(client:, run_id:, workspace:, input: @in, out: @out, poll_seconds: @poll_seconds,
+        take_over: -> { take_over!(client, run_id, workspace) }).call
+    end
+
+    # `paneyard takeover <run>`: take a process-backend job over in this
+    # terminal. take_over_session stops its headless process and answers with
+    # the interactive command that resumes its conversation (claude --resume,
+    # codex resume), run here in the job's worktree. The job's session stays
+    # open, marked as taken over, until it is closed as usual.
+    def takeover(run_id)
+      raise Error, "usage: paneyard takeover <run-id>" if run_id.to_s.strip.empty?
+
+      client = connect!
+      take_over!(client, run_id, live_run_workspace(client, run_id))
+    end
+
+    def live_run_workspace(client, run_id)
+      workspace = client.runs(include_finished: false, limit: 200).find do |_workspace, listed|
+        Array(listed["runs"]).any? { |run| run["runId"] == run_id }
+      end&.first
+      raise Error, "no live job #{run_id}" unless workspace
+
+      workspace.fetch("name")
+    end
+
+    def take_over!(client, run_id, workspace)
+      taken = client.take_over(run_id, workspace:)
+      cwd = taken.fetch("cwd")
+      cwd = remote.to_local(cwd) if remote && !File.directory?(cwd)
+      command = [ taken.fetch("command"), *taken.fetch("args") ]
+      unless File.directory?(cwd)
+        raise Error, "#{run_id} runs on #{taken['runner']}, whose worktree #{cwd} is not on this machine; run there: " \
+          "cd #{Shellwords.escape(cwd)} && #{Shellwords.join(command)}"
+      end
+
+      puts "Took #{run_id} over; resuming conversation #{taken['cliSessionId']} in #{cwd}. " \
+        "Close the job (Paneyard: jobs) when you are done."
+      @exec.call(cwd, command.first, command.drop(1))
+      0
     end
 
     def start_remote
@@ -152,6 +231,42 @@ module PaneyardPlugin
       end
       puts "  config: #{paths.env_file}"
       reachable ? 0 : 3
+    end
+
+    # `paneyard service install|uninstall` (ServiceUnit).
+    def service(action)
+      unit = ServiceUnit.new(paths:, env: @env)
+      case action
+      when "install"
+        FileUtils.mkdir_p([ File.dirname(unit.path), paths.log_dir ])
+        File.write(unit.path, unit.content)
+        puts "Wrote #{unit.path}"
+        run_service_commands(unit.enable_commands)
+        puts "Paneyard now starts at login. `paneyard status` shows its URL; `paneyard setup` connects Claude Code and Codex."
+        0
+      when "uninstall"
+        unless File.exist?(unit.path)
+          puts "No login service is installed (#{unit.path})."
+          return 0
+        end
+
+        run_service_commands(unit.disable_commands, check: false)
+        File.delete(unit.path)
+        daemon.stop # launchd's bootout leaves the detached daemon running
+        puts "Removed #{unit.path}. Paneyard is stopped and will not start at login; `paneyard start` runs it by hand."
+        0
+      else
+        raise Error, "usage: paneyard service install|uninstall"
+      end
+    end
+
+    def run_service_commands(commands, check: true)
+      commands.each do |argv|
+        result = run_command(*argv)
+        next if result.fetch(:success) || !check
+
+        raise Error, "#{argv.join(' ')} failed: #{result.fetch(:error).strip}"
+      end
     end
 
     def mcp_url
@@ -849,7 +964,28 @@ module PaneyardPlugin
     def mcp_ui
       setup_projects_dir
       connect!
-      url = "#{@url}/mcp/admin"
+      configure_mcp_clients("#{@url}/mcp/admin", yes: false)
+      pause
+    end
+
+    # `paneyard setup [--yes]`: mcp_ui from a shell, with no herdr. Starts
+    # Paneyard if need be, then the same plan, question and changes; --yes
+    # answers the question (and keeps the projects directory as it is).
+    # Returns 1 when a client could not be configured.
+    def setup(args)
+      unknown = args - %w[--yes -y]
+      raise Error, "usage: paneyard setup [--yes]" if unknown.any?
+
+      yes = args.any?
+      setup_projects_dir unless yes
+      connect!
+      configure_mcp_clients("#{@url}/mcp/admin", yes:) ? 0 : 1
+    end
+
+    # Registers Paneyard's MCP endpoint with each agent CLI on this PATH at
+    # user scope: first what each has now and what would change, then (unless
+    # yes) one question, then the changes. Returns false when one failed.
+    def configure_mcp_clients(url, yes:)
       heading "Connect coding agents to Paneyard"
       say "Paneyard's MCP endpoint is #{bold(url)}"
       say ""
@@ -857,23 +993,58 @@ module PaneyardPlugin
       if clients.empty?
         say "No supported agent CLIs were found on this PATH."
         show_manual_mcp_commands(url)
-        return pause
+        return true
       end
 
-      clients.each { |client| say "✓ #{client.fetch(:label)} detected" }
+      plans = clients.map { |client| [ client, mcp_plan(client, url) ] }
+      plans.each { |client, plan| say describe_mcp_plan(client, plan, url) }
+      pending = plans.select { |_client, plan| %i[add update].include?(plan.fetch(:action)) }
       say ""
-      answer = ask("Configure Paneyard MCP integrations? [Y/n] ")
-      unless answer.nil? || answer.empty? || answer.downcase == "y"
-        say "No configuration changed."
-        show_manual_mcp_commands(url)
-        return pause
+      if pending.empty?
+        say dim("Nothing to change.")
+        show_skill_command
+        return plans.none? { |_client, plan| plan.fetch(:action) == :error }
       end
 
-      clients.each { |client| configure_mcp_client(client, url) }
+      unless yes
+        answer = ask("Configure Paneyard MCP integrations? [Y/n] ")
+        unless answer.nil? || answer.empty? || answer.downcase == "y"
+          say "No configuration changed."
+          show_manual_mcp_commands(url)
+          return true
+        end
+      end
+
+      results = pending.map { |client, plan| configure_mcp_client(client, plan, url) }
       say ""
       say dim("New agent sessions will have Paneyard's tools. This setup is safe to run again.")
       show_skill_command
-      pause
+      results.all? && plans.none? { |_client, plan| plan.fetch(:action) == :error }
+    end
+
+    # What setting a client up would do: :current (already this URL), :add,
+    # :update (a user-scope entry with another URL), :foreign (an entry in
+    # another scope, left alone) or :error (its CLI could not be read).
+    def mcp_plan(client, url)
+      existing = existing_mcp(client)
+      return { action: :add } unless existing
+      return { action: :current } if existing.fetch(:url) == url
+      return { action: :foreign, existing: } if existing[:scope] && existing.fetch(:scope) != :user
+
+      { action: :update, existing: }
+    rescue StandardError => error
+      { action: :error, message: error.message }
+    end
+
+    def describe_mcp_plan(client, plan, url)
+      label = client.fetch(:label)
+      case plan.fetch(:action)
+      when :current then "✓ Paneyard MCP already configured for #{label}"
+      when :add then "✓ #{label} detected: will add \"paneyard\" (user scope) → #{url}"
+      when :update then "✓ #{label} detected: will update \"paneyard\" from #{plan.dig(:existing, :url)} → #{url}"
+      when :foreign then "✗ #{label} has a non-user \"paneyard\" entry; left it unchanged."
+      when :error then "✗ Could not inspect or configure #{label}: #{plan.fetch(:message)}"
+      end
     end
 
     DEFAULT_PROJECTS_DIR = "~/Source"
@@ -929,35 +1100,32 @@ module PaneyardPlugin
       ]
     end
 
-    def configure_mcp_client(client, url)
-      existing = existing_mcp(client)
-      if existing && existing.fetch(:url) == url
-        return say "✓ Paneyard MCP already configured for #{client.fetch(:label)}"
-      end
-      if existing && existing[:scope] && existing.fetch(:scope) != :user
-        return say "✗ #{client.fetch(:label)} has a non-user \"paneyard\" entry; left it unchanged."
-      end
-
+    def configure_mcp_client(client, plan, url)
+      existing = plan[:existing]
       if existing
         removed = remove_mcp(client)
         unless removed.fetch(:success)
           detail = removed.fetch(:error).lines.last&.strip
-          return say "✗ Could not update #{client.fetch(:label)} because its existing entry could not be removed" \
+          say "✗ Could not update #{client.fetch(:label)} because its existing entry could not be removed" \
             "#{detail.to_s.empty? ? '.' : ": #{detail}"}"
+          return false
         end
       end
       result = add_mcp(client, url)
       if result.fetch(:success)
         say "✓ Paneyard MCP configured for #{client.fetch(:label)}"
-      else
-        rollback = add_mcp(client, existing.fetch(:url)) if existing
-        detail = result.fetch(:error).lines.last&.strip
-        message = "✗ Could not configure #{client.fetch(:label)}#{detail.to_s.empty? ? '' : ": #{detail}"}"
-        message += rollback&.fetch(:success) ? " (restored its previous entry)." : "."
-        say message
+        return true
       end
+
+      rollback = add_mcp(client, existing.fetch(:url)) if existing
+      detail = result.fetch(:error).lines.last&.strip
+      message = "✗ Could not configure #{client.fetch(:label)}#{detail.to_s.empty? ? '' : ": #{detail}"}"
+      message += rollback&.fetch(:success) ? " (restored its previous entry)." : "."
+      say message
+      false
     rescue StandardError => error
       say "✗ Could not inspect or configure #{client.fetch(:label)}: #{error.message}"
+      false
     end
 
     def existing_mcp(client)
@@ -1025,10 +1193,17 @@ module PaneyardPlugin
         say dim(run["worktree"]) if run["worktree"]
         say "Launch error: #{run['launchError']}" if run["launchError"]
         say run["stopReason"] if run["stopReason"]
+        # A headless job lives in a named herdr session of its own, which a
+        # herdr pane cannot attach to (herdr refuses to nest): say how.
+        attach = session["attach"]
+        if attach
+          say "Headless: attach from a terminal outside herdr with `#{attach['command']}`; ctrl+b q detaches and leaves it running."
+          say dim(attach["note"]) if attach["note"]
+        end
         show_report(run)
         say ""
         options = []
-        options << "f to go to its herdr workspace" if live && session["herdrWorkspace"]
+        options << "f to go to its herdr workspace" if live && session["herdrWorkspace"] && !attach
         options << "c to close its session" if live
         options << "o to reopen its session" if run["reopenable"]
         move_to = Array(run["moveTo"])
@@ -1042,7 +1217,7 @@ module PaneyardPlugin
         when nil, "q" then return :quit
         when "b" then return :back
         when "f"
-          next unless live && session["herdrWorkspace"]
+          next unless live && session["herdrWorkspace"] && !attach
 
           go_to(session["herdrWorkspace"], "Job #{run.fetch('runId')}")
           return :quit

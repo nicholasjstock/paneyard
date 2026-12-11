@@ -18,7 +18,17 @@ module McpTools
       "launching. Use after for a genuine order dependency, not to serialise jobs that merely touch the same files. " \
       "Pass runner (a machine, from list_runners where offered) only when the operator names one; by default the job " \
       "runs on your own machine from inside a run, else on a runner with a checkout of the workspace (the local one " \
-      "first). A runner without one clones the repository into its projects directory when the job starts."
+      "first). A runner without one clones the repository into its projects directory when the job starts. " \
+      "Operator-only (/mcp/admin), opt-in: instructions (added to the agent's prompt after Paneyard's own rules), " \
+      "finishPolicy local_handoff (the job commits locally and ends itself with job_finished, no push or merge, saving " \
+      "artifacts and optionally queuing up to `successors` follow-ups from its candidate commit), mode headless (its " \
+      "session runs in a named herdr session of its own, or the shared one herdrSession names, attachable later with " \
+      "the command get_run shows) and " \
+      "timeoutMinutes. Without them a job is interactive and waits for operator review, as always. backend: herdr " \
+      "(an agent in a herdr pane) or process (a headless CLI process with no herdr, its transcript and cost in get_run); " \
+      "default the workspace's, else the instance's, else herdr. clientKey: your own name for this job; a second " \
+      "queue_run with the same clientKey in the workspace queues nothing and answers with the run the first made " \
+      "(duplicate: true), so a call whose answer was lost can simply be sent again."
     input_schema(
       properties: {
         task: { type: "string" },
@@ -30,16 +40,43 @@ module McpTools
           type: "array", items: { type: "string" },
           description: "runIds of jobs in the same workspace and baseBranch, not failed or stopped, whose work must be merged into baseBranch before this one starts."
         },
-        runner: { type: "string", description: "Name of the runner (machine) to run it on; only when the operator names one." }
+        runner: { type: "string", description: "Name of the runner (machine) to run it on; only when the operator names one." },
+        instructions: { type: "string", description: "Caller instructions for the agent's prompt, as their own section after Paneyard's worktree, authorization and reporting rules and before the task. Cannot override those rules." },
+        finishPolicy: { type: "string", enum: Run::FINISH_POLICIES, description: "operator_review (default): report and wait for the operator. local_handoff: authorizes local commits and a self-finish through job_finished, with no push or merge." },
+        mode: { type: "string", enum: Run::EXECUTION_MODES, description: "interactive (default): a workspace in the operator's herdr. headless: a dedicated named herdr session nobody sees until they attach (get_run's session.attach)." },
+        artifacts: { type: "array", items: { type: "string" }, description: "local_handoff: worktree-relative paths or globs saved as the run's artifacts when it finishes (ignored by git or not)." },
+        successors: { type: "integer", description: "local_handoff: how many follow-up jobs the session may queue in a chain through job_finished (default 0)." },
+        timeoutMinutes: { type: "integer", description: "End the session as failed if it still holds its slot this long after starting (headless default 240)." },
+        backend: { type: "string", enum: Orchestrator::SessionBackend::BACKENDS, description: "herdr: an interactive agent in a herdr pane. process: a headless CLI process (claude -p / codex exec) with no herdr; get_run shows its transcript tail and cost, `paneyard attach` watches it live and sends it messages, and `paneyard takeover` takes it over. Default: the workspace's default, else the instance's, else herdr where the runner's herdr answers and process where it does not." },
+        clientKey: { type: "string", description: "Your own name for this job (at most 200 characters), unique in the workspace. Asking again with the same one queues nothing: it answers with the run already queued, and duplicate: true, whatever else the second call says." },
+        herdrSession: { type: "string", description: "headless only: a named herdr session shared with other headless jobs (lowercase letters, digits and hyphens; not \"default\", not starting \"pyd-\"), each job a workspace of its own in it. Started if need be and never stopped by Paneyard. Default: a session of the job's own." }
       },
       required: %w[task]
     )
 
-    def self.call(task:, server_context:, workspace: nil, baseBranch: nil, driver: nil, model: nil, after: nil, runner: nil)
+    def self.call(task:, server_context:, workspace: nil, baseBranch: nil, driver: nil, model: nil, after: nil, runner: nil,
+                  instructions: nil, finishPolicy: nil, mode: nil, artifacts: nil, successors: nil, timeoutMinutes: nil, herdrSession: nil, backend: nil, clientKey: nil)
       raise ArgumentError, "task is required" if task.blank?
 
       target = WorkspaceResolution.resolve!(server_context:, workspace:, explicit: true)
+      client_key = clientKey.to_s.strip.presence
+      raise ArgumentError, "clientKey is at most 200 characters" if client_key && client_key.length > 200
+      # Asked before: the run the first call made, and nothing new.
+      if client_key && (existing = target.runs.find_by(client_key:))
+        return ToolResponse.structured(answer(existing, target).merge(duplicate: true))
+      end
+
       machine = Orchestrator::RunRunner.choose!(target, runner, caller_run: WorkspaceResolution.caller_run(server_context))
+      chosen_backend = Orchestrator::SessionBackend.resolve(herdr_only?(mode, herdrSession) ? backend.presence || "herdr" : backend, workspace: target, runner: machine)
+      configuration = Orchestrator::JobConfig.build!(
+        instructions:, finish_policy: finishPolicy, mode:, artifacts:, successors:, timeout_minutes: timeoutMinutes,
+        herdr_session: herdrSession, backend: chosen_backend,
+        from_run: WorkspaceResolution.caller_run(server_context).present?
+      )
+      if chosen_backend == "herdr"
+        refusal = herdr_refusal(machine, mode:, herdr_session: herdrSession)
+        return ToolResponse.error(refusal, code: "herdr_unavailable") if refusal
+      end
       base_branch = Orchestrator::RunBaseBranch.for(target, baseBranch)
       problem = Orchestrator::RunBaseBranch.problem(target, base_branch, runner: machine)
       return ToolResponse.error(problem, code: "base_branch_invalid") if problem
@@ -50,12 +87,36 @@ module McpTools
         runner: machine,
         run_id: "run-#{Time.current.strftime('%Y%m%d-%H%M%S')}-#{SecureRandom.hex(2)}",
         task:, base_branch:, launcher_variant: driver.presence || "claude", model: model.to_s.strip.presence,
-        target_root: planned_root(target, machine), status: "queued", launched_by: "mcp", dependency_run_ids: dependencies.map(&:run_id)
+        target_root: planned_root(target, machine), status: "queued", launched_by: "mcp", dependency_run_ids: dependencies.map(&:run_id),
+        client_key:, **configuration
       )
       run.worktree_name = Orchestrator::GitWorktree.name_for(run)
-      run.save!
+      begin
+        run.save!
+      rescue ActiveRecord::RecordNotUnique
+        # Two calls with one clientKey at once: the other one queued it.
+        existing = client_key && target.runs.find_by(client_key:)
+        raise unless existing
+
+        return ToolResponse.structured(answer(existing, target).merge(duplicate: true))
+      end
       RunDispatchJob.perform_later
 
+      ToolResponse.structured(answer(run, target))
+    rescue Orchestrator::JobConfig::Invalid, Orchestrator::SessionBackend::Invalid => error
+      ToolResponse.error(error.message, code: "job_config_invalid")
+    rescue Orchestrator::RunDependencies::Invalid => error
+      ToolResponse.error(error.message, code: "dependency_invalid")
+    rescue Orchestrator::RunRunner::Invalid => error
+      ToolResponse.error(error.message, code: "runner_invalid")
+    rescue ArgumentError, ActiveRecord::RecordInvalid => error
+      ToolResponse.error(error.message)
+    end
+
+    # What queue_run says of a run: the one it just queued, or the one an
+    # earlier call with the same clientKey did.
+    def self.answer(run, target)
+      machine = run.runner
       response = {
         run_id: run.run_id,
         workspace: target.name,
@@ -71,19 +132,37 @@ module McpTools
         queued_behind: Orchestrator::RunQueue.ahead_count(run),
         capacity: { limit: Orchestrator::RunConcurrency.limit, in_flight: Orchestrator::RunConcurrency.in_flight }
       }
+      response[:client_key] = run.client_key if run.client_key
       # Only for a runner with a cap of its own.
       if machine.max_concurrent_runs
         response[:runner_capacity] = { limit: machine.max_concurrent_runs, in_flight: Orchestrator::RunConcurrency.in_flight_on(machine) }
       end
+      # Only for a job configured beyond the defaults (JobConfig).
+      if run.headless? || run.local_handoff? || run.job_config.present?
+        response.merge!(mode: run.execution_mode, finish_policy: run.finish_policy, job_config: run.job_config.presence)
+      end
       # The runner has no checkout yet: it clones one when the run launches.
       response[:clones_at_launch] = true unless target.checkout_for(machine)
-      ToolResponse.structured(response)
-    rescue Orchestrator::RunDependencies::Invalid => error
-      ToolResponse.error(error.message, code: "dependency_invalid")
-    rescue Orchestrator::RunRunner::Invalid => error
-      ToolResponse.error(error.message, code: "runner_invalid")
-    rescue ArgumentError, ActiveRecord::RecordInvalid => error
-      ToolResponse.error(error.message)
+      response
+    end
+
+    # A headless job or a shared herdr session is herdr's own, so it never
+    # picks up a default of process; only an explicit backend can clash.
+    def self.herdr_only?(mode, herdr_session)
+      mode.to_s == "headless" || herdr_session.present?
+    end
+
+    # A herdr-backend job on a runner whose herdr is not reachable would only
+    # fail at launch with a herdr socket error: refuse it now, saying what
+    # works instead. Headless and a shared herdr session are herdr's own.
+    def self.herdr_refusal(machine, mode:, herdr_session:)
+      feature = herdr_only?(mode, herdr_session) ? "A headless job (mode headless, herdrSession)" : "A herdr-backend job"
+      instead = if herdr_only?(mode, herdr_session)
+        "Nothing was queued. Start herdr there, or drop mode and herdrSession and queue it with backend process, which is headless already."
+      else
+        "Nothing was queued. Start herdr there, or queue it with backend process."
+      end
+      Orchestrator::HerdrAvailability.refusal(feature, runner: machine, instead: "#{instead} #{Orchestrator::HerdrAvailability::WITHOUT_HERDR}")
     end
 
     # The run's root until its worktree is made: the runner's checkout, or,

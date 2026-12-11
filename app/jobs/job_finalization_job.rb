@@ -27,18 +27,26 @@ class JobFinalizationJob < ApplicationJob
         end
         # Recheck just before shutdown: later edits or branch changes must not
         # turn a previously accepted request into lost work.
-        Orchestrator::JobFinalization.validate!(run)
+        Orchestrator::JobFinalization.validate!(run, session)
         released = Orchestrator::SessionClose.call(run, strict_workspace: true, finalizing: true)
         raise Orchestrator::Runner::Error, released[:error] if released[:worktree] == "error"
+
+        worktree = released[:worktree]
       else
-        Orchestrator::RunCompletion.call(run:, outcome: "done", summary: session.result) if run.active?
+        Orchestrator::RunCompletion.call(run:, outcome: session.outcome.presence || "done", summary: session.result) if run.active?
         runner = Orchestrator::Runner.for(run)
-        runner.close_workspace!(session.herdr_workspace_id) if session.herdr_workspace_id.present?
+        if session.herdr_workspace_id.present?
+          runner.close_workspace!(session.herdr_workspace_id, **Orchestrator::RunSessionRunner.workspace_owner(session))
+        end
+        worktree = "removed"
         if runner.worktree_registered?(repository_path: Orchestrator::WorktreeJanitor.repository_for(run), path: run.target_root)
-          Orchestrator::JobFinalization.validate!(run)
-          Orchestrator::WorktreeJanitor.release!(run, finalizing: true)
+          Orchestrator::JobFinalization.validate!(run, session)
+          worktree = Orchestrator::WorktreeJanitor.release!(run, finalizing: true) ? "removed" : "kept"
         end
       end
+      # A local handoff says what became of the worktree: removed, or kept
+      # because it held more than the candidate commit and saved artifacts.
+      session.update!(handoff: session.handoff.merge("worktree" => worktree)) if session.handoff.present?
       session.update!(finalization_completed_at: Time.current, finalization_error: nil)
     rescue Orchestrator::Runner::Error => error
       # Commit the ended session/slot even when cleanup failed after shutdown.
