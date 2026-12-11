@@ -350,8 +350,10 @@ RSpec.describe "a run's lifecycle", type: :request do
 
     it "starts a fresh conversation, with the task and the last report, when the old one cannot be resumed", :fake_herdr do
       run = launched_and_reported("Resume will fail")
-      # The resumed CLI exits before herdr sees it; no need to wait out the full 10 s for that.
-      stub_const("Orchestrator::Runner::SessionLauncher::AGENT_DETECT_POLL_ATTEMPTS", 10)
+      # The resumed CLI exits before herdr sees it, which costs the full
+      # detection wait (2 s at the specs' poll interval). Not shortened: the
+      # same wait applies to the fresh start that follows, and a shorter one
+      # failed that start under the full suite's load.
       File.write(File.join(run.target_root, "notes.md"), "keep me\n")
       Orchestrator::SessionClose.call(run)
       # The CLI no longer has it (its history was cleared, say).
