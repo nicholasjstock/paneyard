@@ -41,16 +41,25 @@ module Orchestrator
       # settings. `esc` is herdr's canonical name for it.
       EXIT_KEYS = [ "esc" ].freeze
 
-      def screen?(text)
-        text = text.to_s
-        text.include?(TITLE) && DETAILS.any? { |detail| text.include?(detail) }
-      end
+      # The prompt's own options and footer, which a prompt that is showing
+      # ends with.
+      OPTIONS = [ "Exit and fix manually", "Reset to default configuration" ].freeze
+      FOOTER = "esc to cancel".freeze
 
-      # How many of these prompts the pane's text shows. The prompt stays in
-      # the pane's scrollback after the CLI exits, so a launch counts them
-      # before each start and only a new one is this start's.
-      def screens(text)
-        screen?(text) ? text.to_s.scan(TITLE).size : 0
+      # Whether the pane is sitting on that prompt now: its text ends with
+      # the prompt itself -- the title, then both options, then the footer as
+      # the last line -- and says "isn't valid JSON" or "is corrupted". The
+      # words alone are not enough: a resumed conversation that talks about
+      # this prompt shows all of them, quoted, above claude's input box (2026-12-11,
+      # reproduced with claude 2.1.345 --resume), and an old prompt stays in
+      # the scrollback above the shell after the CLI exits.
+      def screen?(text)
+        text = text.to_s.rstrip
+        title = text.rindex(TITLE)
+        return false unless title && text.lines.last.to_s.include?(FOOTER)
+
+        prompt = text[title..]
+        OPTIONS.all? { |option| prompt.include?(option) } && DETAILS.any? { |detail| text.include?(detail) }
       end
 
       # `claude -p` cannot prompt: it exits 1, after a stream-json `result`

@@ -15,7 +15,8 @@ RSpec.describe Orchestrator::Runner::ClaudeConfigError do
     it "needs the title and one of the details together" do
       expect(described_class.screen?("Configuration error\nsomething else")).to be(false)
       expect(described_class.screen?("this string isn't valid JSON")).to be(false)
-      expect(described_class.screen?("Configuration error\nfoo.json is corrupted")).to be(true)
+      expect(described_class.screen?("Configuration error\nfoo.json is corrupted\n1. Exit and fix manually\n" \
+                                     "2. Reset to default configuration\nesc to cancel")).to be(true)
     end
 
     it "does not take claude's other startup screens for it" do
@@ -25,10 +26,11 @@ RSpec.describe Orchestrator::Runner::ClaudeConfigError do
     end
   end
 
-  it "counts the prompts a pane shows, so an old one in its scrollback is told from a new one" do
-    expect(described_class.screens("$ ")).to eq(0)
-    expect(described_class.screens(real_screen)).to eq(1)
-    expect(described_class.screens("#{real_screen}\n$ claude\n#{operator_screen}")).to eq(2)
+  it "takes the prompt only when the pane ends with it, not words in a conversation or the scrollback" do
+    expect(described_class.screen?("#{real_screen}\n$ ")).to be(false)
+    conversation = "#{real_screen}\n\n#{'─' * 20}\n❯ \n#{'─' * 20}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+    expect(described_class.screen?(conversation)).to be(false)
+    expect(described_class.screen?("$ claude\n#{operator_screen}")).to be(true)
   end
 
   describe ".headless?" do

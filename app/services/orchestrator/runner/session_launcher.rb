@@ -65,10 +65,9 @@ module Orchestrator
       # How much of the pane a lost prompt's record keeps, as it was just
       # before the CLI was stopped.
       RESTART_SCREEN_LINES = 60
-      # How much of the pane is searched for a ClaudeConfigError prompt: enough
-      # to still hold the one a first start left behind when the second start
-      # shows its own, so that only a new one counts.
-      CONFIG_SCREEN_LINES = 200
+      # How much of the pane's end is read for a ClaudeConfigError prompt:
+      # the whole prompt with the lines above it.
+      CONFIG_SCREEN_LINES = 40
       # FIONREAD: the bytes waiting unread in a terminal's input queue.
       FIONREAD = RUBY_PLATFORM.include?("darwin") ? 0x4004667f : 0x541B
 
@@ -164,14 +163,13 @@ module Orchestrator
         trust_folder!(spec.fetch(:driver), spec.fetch(:cwd))
         lost_prompts = []
         config_retried = false
-        config_screens = kind == "claude" ? count_config_screens(pane_id) : nil
         begin
-          start_and_prompt!(spec, kind:, args:, pane_id:, config_screens:)
+          start_and_prompt!(spec, kind:, args:, pane_id:)
         rescue ConfigUnreadable
           raise LaunchError, "#{ClaudeConfigError::TWICE} (pane #{pane_id})" if config_retried
 
           config_retried = true
-          config_screens = leave_config_prompt!(spec.fetch(:run_id), pane_id)
+          leave_config_prompt!(spec.fetch(:run_id), pane_id)
           retry
         rescue PromptNeverArrived => error
           lost_prompts << lost_prompt_record(pane_id, kind:, verdict: error.message)
@@ -251,11 +249,11 @@ module Orchestrator
         nil
       end
 
-      def start_and_prompt!(spec, kind:, args:, pane_id:, config_screens: nil)
+      def start_and_prompt!(spec, kind:, args:, pane_id:)
         start_agent!(name: spec.fetch(:run_id), kind:, pane_id:, args:)
         wait_for_agent_detected!(pane_id, kind:)
         dismiss_codex_trust_prompt!(pane_id) if spec.fetch(:driver) == "codex"
-        wait_until_ready!(pane_id, kind:, config_screens:)
+        wait_until_ready!(pane_id, kind:)
         return if spec[:prompt].nil?
 
         prompt = deliver_prompt(pane_id, spec.fetch(:prompt), run_id: spec.fetch(:run_id))
@@ -282,8 +280,7 @@ module Orchestrator
       # anything that could choose its "Reset to default configuration" (see
       # ClaudeConfigError::EXIT_KEYS) -- waits for the CLI to have exited and
       # the pane's shell to be idle again, and a moment more for the other
-      # session's write to finish. Returns how many such prompts the pane now
-      # shows, the baseline for the next start.
+      # session's write to finish.
       def leave_config_prompt!(run_id, pane_id)
         Rails.logger.warn("[SessionLauncher] run #{run_id} pane #{pane_id}: claude stopped on its \"Configuration error\" " \
                           "prompt (.claude.json was not valid JSON when it started); pressing Escape, which exits it, " \
@@ -296,16 +293,16 @@ module Orchestrator
                              "after Escape: #{error.message}"
         end
         sleep ClaudeConfigError::RETRY_DELAY_SECONDS
-        count_config_screens(pane_id)
       end
 
-      # How many "Configuration error" prompts the pane shows; 0 when it
-      # cannot be read, so a failed read never counts as one, and never fails
-      # the launch: the waits around it report herdr's own errors.
-      def count_config_screens(pane_id)
-        ClaudeConfigError.screens(Herdr.pane_read(pane_id, source: "recent_unwrapped", lines: CONFIG_SCREEN_LINES))
+      # Whether the pane is sitting on claude's "Configuration error" prompt
+      # now; false when it cannot be read, so a failed read never counts as
+      # one, and never fails the launch: the waits around it report herdr's
+      # own errors.
+      def config_prompt_showing?(pane_id)
+        ClaudeConfigError.screen?(Herdr.pane_read(pane_id, source: "recent_unwrapped", lines: CONFIG_SCREEN_LINES))
       rescue StandardError
-        0
+        false
       end
 
       # A config problem should not mask the launch. If trust could not be
@@ -656,15 +653,16 @@ module Orchestrator
                      "the command line was typed into the pane's shell, but no #{kind} process appeared"
       end
 
-      # With config_screens (claude: how many "Configuration error" prompts
-      # the pane showed before this start), each poll first reads the pane, and
-      # one more prompt there is ConfigUnreadable, whatever herdr says.
-      def wait_until_ready!(pane_id, kind:, config_screens: nil)
+      # For claude, a poll on which herdr does not yet call it ready also
+      # reads the pane, and the "Configuration error" prompt showing there is
+      # ConfigUnreadable. Ready comes first: a CLI herdr calls ready is never
+      # taken for that prompt, whatever its conversation says.
+      def wait_until_ready!(pane_id, kind:)
         READY_POLL_ATTEMPTS.times do
-          if config_screens && count_config_screens(pane_id) > config_screens
+          return true if agent_info!(pane_id, kind:, waiting_for: "become ready")["interactive_ready"]
+          if kind == "claude" && config_prompt_showing?(pane_id)
             raise ConfigUnreadable, "#{ClaudeConfigError::FAILURE} (pane #{pane_id})"
           end
-          return true if agent_info!(pane_id, kind:, waiting_for: "become ready")["interactive_ready"]
 
           sleep READY_POLL_INTERVAL_SECONDS
         end
