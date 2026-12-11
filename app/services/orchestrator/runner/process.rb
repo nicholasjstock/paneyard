@@ -157,7 +157,32 @@ module Orchestrator
       # stderr, which RunSessionRunner.launch_agent! answers with a fresh
       # start in the same session directory; the failed attempt's stream is
       # kept beside it.
+      #
+      # A claude that exited because .claude.json was not valid JSON when it
+      # started (ClaudeConfigError.headless?: another session was rewriting
+      # it) is started once more, a moment later; twice is a LaunchError
+      # that says so.
       def launch(spec, pane_id:, mcp_config_path:, runtime_root:)
+        config_retried = false
+        begin
+          launch_once(spec, pane_id:, mcp_config_path:, runtime_root:)
+        rescue ConfigUnreadable
+          raise LaunchError, "#{ClaudeConfigError::TWICE} (run #{spec.fetch(:run_id)})" if config_retried
+
+          config_retried = true
+          # So that the next attempt's stderr is its own.
+          stderr = File.join(session_dir(runtime_root, pane_id), "stderr.log")
+          File.rename(stderr, "#{stderr}.config-error") if File.exist?(stderr)
+          Rails.logger.warn("[Runner::Process] run #{spec.fetch(:run_id)}: claude exited because .claude.json was not " \
+                            "valid JSON when it started; starting it once more")
+          sleep ClaudeConfigError::RETRY_DELAY_SECONDS
+          retry
+        end
+      end
+
+      class ConfigUnreadable < LaunchError; end
+
+      def launch_once(spec, pane_id:, mcp_config_path:, runtime_root:)
         dir = session_dir(runtime_root, pane_id)
         retire_previous_attempt!(dir)
         # The prompt this launch delivers: a fresh start after a failed
@@ -210,6 +235,11 @@ module Orchestrator
         deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + LAUNCH_WAIT_SECONDS
         loop do
           parsed = read_events(dir)
+          # Its `result` carries a session id too, so this comes first.
+          if spec.fetch(:driver) == "claude" && config_unreadable?(dir, parsed, alive: alive?(pid))
+            stop!(pid)
+            raise ConfigUnreadable, "#{ClaudeConfigError::FAILURE} (run #{spec.fetch(:run_id)})"
+          end
           return parsed[:cli_session_id] if parsed[:cli_session_id]
 
           unless alive?(pid)
@@ -222,6 +252,12 @@ module Orchestrator
 
           sleep LAUNCH_POLL_SECONDS
         end
+      end
+
+      # The stream's startup failure, or, once the CLI has exited, its stderr.
+      def config_unreadable?(dir, parsed, alive:)
+        ClaudeConfigError.headless?(result_event: parsed[:startup_failure]) ||
+          (!alive && ClaudeConfigError.headless?(stderr: tail(File.join(dir, "stderr.log"), 40)))
       end
 
       # { "agent_status", "cli_session_id", "usage" }, or nil when there is no
@@ -341,6 +377,7 @@ module Orchestrator
             when "system" then parsed[:cli_session_id] ||= event["session_id"]
             when "thread.started" then parsed[:cli_session_id] ||= event["thread_id"]
             when "result"
+              parsed[:startup_failure] ||= event if event["startup_failure_reason"]
               parsed[:turns] += 1
               parsed[:cli_session_id] ||= event["session_id"]
               cost = event["total_cost_usd"].to_f if event.key?("total_cost_usd")

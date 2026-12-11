@@ -1,0 +1,17 @@
+Claude configuration file at /home/user/.config/claude/.claude.json is corrupted: JSON
+ Parse error: Unterminated string
+The corrupted file has been backed up to: /home/user/.config/claude/backups/.claude.js
+on.corrupted.1797012603645
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Configuration error
+
+  /home/user/.config/claude/.claude.json isn't valid JSON.
+
+  JSON Parse error: Unterminated string
+
+  ❯ 1. Exit and fix manually
+    2. Reset to default configuration
+
+  enter to confirm · esc to cancel

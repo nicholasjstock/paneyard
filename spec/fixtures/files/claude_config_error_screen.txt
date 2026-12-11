@@ -1,0 +1,7 @@
+Claude configuration file at ~/.config/claude/.claude.json is corrupted: JSON Parse error: Unable to parse JSON string
+The corrupted file has already been backed up. ...
+Configuration error
+<path>/.claude.json isn't valid JSON.
+> 1. Exit and fix manually
+  2. Reset to default configuration
+enter to confirm · esc to cancel
