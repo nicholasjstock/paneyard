@@ -1,5 +1,5 @@
 module McpTools
-  # `paneyard attach <run>` (the plugin CLI): the operator takes a live
+  # `paneyard takeover <run>` (the plugin CLI, or /takeover in `paneyard attach`): the operator takes a live
   # process-backend session over in their own terminal.
   # Orchestrator::RunSessionRunner.take_over! stops its headless process and
   # answers with the interactive command that resumes its conversation, which

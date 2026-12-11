@@ -43,7 +43,7 @@ module Orchestrator
     # What a client can use without herdr: one sentence, shared by the
     # refusals so they point the same way.
     WITHOUT_HERDR = "Without herdr, queue jobs with backend process (or set defaultBackend process with " \
-      "update_settings), read a job's transcriptTail with get_run, talk to it with send_session_message, and take it " \
-      "over in a terminal with `paneyard attach <run>`.".freeze
+      "update_settings), read a job's transcriptTail with get_run, talk to it with send_session_message, watch and " \
+      "message it from a terminal with `paneyard attach <run>`, and take it over with `paneyard takeover <run>`.".freeze
   end
 end

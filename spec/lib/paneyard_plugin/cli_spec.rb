@@ -36,35 +36,103 @@ RSpec.describe PaneyardPlugin::Cli do
 
   after { FileUtils.rm_rf(state) }
 
-  describe "attach" do
+  describe "attach and takeover" do
     let(:worktree) { Dir.mktmpdir("attach-worktree") }
     let(:execs) { [] }
 
-    def attach(*argv)
+    def cli_command(*argv, input: "")
       env = { "HERDR_PLUGIN_STATE_DIR" => state, "HERDR_PLUGIN_CONFIG_DIR" => state, "PATH" => ENV["PATH"] }
-      described_class.new(env:, out:, exec: ->(cwd, command, args) { execs << [ cwd, command, args ] }).call([ "attach", *argv ])
+      input = StringIO.new(input) if input.is_a?(String)
+      described_class.new(env:, out:, input:, poll_seconds: 0.01,
+        exec: ->(cwd, command, args) { execs << [ cwd, command, args ] }).call(argv)
     end
 
-    after { FileUtils.rm_rf(worktree) }
+    let(:taken) do
+      { "cwd" => worktree, "command" => "claude", "args" => %w[--resume abc --permission-mode bypassPermissions], "cliSessionId" => "abc" }
+    end
 
-    it "takes a process-backend job over and resumes its conversation in its worktree, in this terminal" do
+    before do
       allow(client).to receive(:runs).and_return([
         [ { "name" => "other" }, { "runs" => [ { "runId" => "run-1" } ] } ],
         [ { "name" => "paneyard" }, { "runs" => [ { "runId" => "run-2" } ] } ]
       ])
-      expect(client).to receive(:take_over).with("run-2", workspace: "paneyard").and_return(
-        "cwd" => worktree, "command" => "claude", "args" => %w[--resume abc --permission-mode bypassPermissions], "cliSessionId" => "abc"
-      )
+    end
 
-      expect(attach("run-2")).to eq(0)
+    after { FileUtils.rm_rf(worktree) }
+
+    it "takeover takes a process-backend job over and resumes its conversation in its worktree, in this terminal" do
+      expect(client).to receive(:take_over).with("run-2", workspace: "paneyard").and_return(taken)
+
+      expect(cli_command("takeover", "run-2")).to eq(0)
       expect(execs).to eq([ [ worktree, "claude", %w[--resume abc --permission-mode bypassPermissions] ] ])
       expect(out.string).to include("Took run-2 over", "abc")
     end
 
+    it "attach follows a process-backend job's transcript, status and reports, sends what is typed, and detaches" do
+      polls = [
+        { "transcript" => { "lines" => [ "> # Task", "working on it" ], "next" => 2, "agentStatus" => "working" },
+          "checkpoints" => [ { "outcome" => "done", "at" => "t0", "summary" => "old" } ] },
+        { "transcript" => { "lines" => [ "> #{PaneyardPlugin::AttachView::OPERATOR_MESSAGE}", "", "look at parser.rb" ], "next" => 5,
+                            "agentStatus" => "idle" },
+          "checkpoints" => [ { "outcome" => "done", "at" => "t0", "summary" => "old" },
+                             { "outcome" => "blocked", "at" => "t1", "summary" => "Which parser?" } ] }
+      ]
+      positions = []
+      # The terminal: one line typed, then ctrl+d once the view has polled
+      # four times.
+      typed, typing = IO.pipe
+      typing.puts("look at parser.rb")
+      allow(client).to receive(:run) do |_run_id, workspace:, transcript_from: nil|
+        positions << transcript_from
+        typing.close if positions.size == 4
+        { "backend" => "process", "status" => "running", "session" => { "live" => true } }
+          .merge(transcript_from.nil? ? {} : polls[positions.size - 2] || polls.last.merge("transcript" => { "lines" => [], "next" => 5, "agentStatus" => "idle" }))
+      end
+      expect(client).to receive(:send_message).with("run-2", workspace: "paneyard", message: "look at parser.rb")
+        .and_return("submitted" => true, "agentStatus" => "working")
+      expect(client).not_to receive(:take_over)
+
+      expect(cli_command("attach", "run-2", input: typed)).to eq(0)
+
+      # (A poll may slip in before ctrl+d is read; it reads on from 5.)
+      expect(positions.first(4)).to eq([ nil, -PaneyardPlugin::AttachView::INITIAL_LINES, 2, 5 ])
+      expect(positions.drop(4) - [ 5 ]).to be_empty
+      expect(out.string).to include("> # Task", "run-2: working", "1 earlier report(s)", "(queued: the agent is mid-turn",
+        "(the agent picked up your message: look at parser.rb)", "report: blocked (t1)", "Which parser?", "run-2: idle",
+        "Detached from run-2; it keeps running.")
+      expect(out.string).not_to include("\nold\n")
+      expect(execs).to be_empty
+    end
+
+    it "/takeover typed in the view does what takeover does" do
+      allow(client).to receive(:run).and_return("backend" => "process", "status" => "running", "session" => { "live" => true },
+        "transcript" => { "lines" => [], "next" => 0, "agentStatus" => "idle" })
+      expect(client).to receive(:take_over).with("run-2", workspace: "paneyard").and_return(taken)
+
+      expect(cli_command("attach", "run-2", input: "/takeover\n")).to eq(0)
+      expect(execs).to eq([ [ worktree, "claude", %w[--resume abc --permission-mode bypassPermissions] ] ])
+    end
+
+    it "stops following once the job's session is over" do
+      allow(client).to receive(:run).and_return("backend" => "process", "status" => "completed", "session" => { "live" => false })
+
+      expect(cli_command("attach", "run-2")).to eq(0)
+      expect(out.string).to include("run-2 is finished (completed)")
+    end
+
+    it "attach on a herdr-backend job does what it did before: take_over_session, which says to use herdr" do
+      allow(client).to receive(:run).and_return("backend" => "herdr", "status" => "running")
+      expect(client).to receive(:take_over).and_raise(PaneyardPlugin::Client::Error, "a herdr session is attached with herdr")
+
+      expect(cli_command("attach", "run-2")).to eq(1)
+    end
+
     it "says how when no run is given, or the job is not live" do
-      expect(attach).to eq(1)
+      expect(cli_command("attach")).to eq(1)
+      expect(cli_command("takeover")).to eq(1)
       allow(client).to receive(:runs).and_return([ [ { "name" => "paneyard" }, { "runs" => [] } ] ])
-      expect(attach("run-9")).to eq(1)
+      expect(cli_command("attach", "run-9")).to eq(1)
+      expect(cli_command("takeover", "run-9")).to eq(1)
       expect(execs).to be_empty
     end
   end

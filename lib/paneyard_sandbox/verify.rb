@@ -182,7 +182,7 @@ module PaneyardSandbox
     # --permission-prompt-tool reaches /mcp/run's permission_prompt and
     # becomes a blocked report; this instance's bin/production is restarted
     # under it and the session goes on; the operator takes it over
-    # (`paneyard attach`) and closes it.
+    # (`paneyard takeover`) and closes it.
     def verify_process_backend
       result = @admin.call_tool("queue_run", task: "Sandbox verify (process backend) [fake-agent: done]", workspace: @workspace,
         backend: "process")

@@ -355,6 +355,14 @@ module Orchestrator
       runner_for(session).snapshot(session.herdr_pane_id, lines:, source:)
     end
 
+    # A process-backend session's transcript from position `from` on
+    # (Runner::Process.transcript), read on the run's runner.
+    def transcript(session, from:)
+      return nil if session.pane_gone?
+
+      runner_for(session).transcript(session.herdr_pane_id, from:)
+    end
+
     # Ends the session for real. An interactive CLI never exits on its own
     # once a turn is over -- confirmed live that the same process group stays
     # foreground indefinitely after the model finishes responding -- so
@@ -461,7 +469,7 @@ module Orchestrator
       Rails.logger.warn("[RunSessionRunner] could not notify that #{session.run.run_id} is blocked: #{error.message}")
     end
 
-    # `paneyard attach`: the operator takes a live process-backend session
+    # `paneyard takeover`: the operator takes a live process-backend session
     # over in their own terminal. The runner stops its process and answers
     # with the command that resumes its conversation interactively; the
     # session stays open (slot, capability, worktree) and is marked taken

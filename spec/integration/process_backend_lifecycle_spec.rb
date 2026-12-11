@@ -6,7 +6,7 @@ require "rails_helper"
 # spawning script/process_session around the fake agent speaking stream-json
 # (claude -p / codex exec --json), status, session id and usage read back from
 # the stream, a message in, a restart of Paneyard's own runner object,
-# reopen with --resume, take-over (`paneyard attach`), the permission prompt,
+# reopen with --resume, take-over (`paneyard takeover`), the permission prompt,
 # a crash, and Close session with the janitor.
 #
 # HERDR_SOCKET_PATH points at a socket that does not exist (spec_helper), so
@@ -160,7 +160,7 @@ RSpec.describe "a process-backend run's lifecycle", type: :request do
     expect(transcript(session)).to include("No conversation found with session ID: fake-gone", "Lost conversation")
   end
 
-  it "is taken over by the operator (paneyard attach), which stops it and keeps the session open" do
+  it "is taken over by the operator (paneyard takeover), which stops it and keeps the session open" do
     run = queue_process("Take me over")
     session = run.live_session
     pid = session.pid
