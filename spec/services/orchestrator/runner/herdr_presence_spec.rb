@@ -30,6 +30,21 @@ RSpec.describe Orchestrator::Runner::HerdrPresence do
     end
   end
 
+  # macOS's sun_path is 104 bytes, and a HOME under its /private/var/folders/
+  # .../T/ makes ~/.config/herdr/herdr.sock longer than that (CI's
+  # spec/integration/without_herdr_spec.rb); Ruby raises ArgumentError there,
+  # not an Errno. Longer than any platform's limit, so Linux shows it too.
+  it "is not, saying herdr is not installed, when the socket path is too long for a unix socket" do
+    Dir.mktmpdir do |empty|
+      ENV["PATH"] = empty
+      socket = File.join(empty, "#{'h' * 200}/herdr.sock")
+      allow(Orchestrator::Runner::Herdr).to receive(:socket_path).and_return(socket)
+
+      expect(described_class.status).to eq("available" => false,
+        "reason" => "herdr is not installed (no herdr on PATH) and nothing answers at #{socket}")
+    end
+  end
+
   it "is not, saying herdr is not answering, when it is installed but its server is not running" do
     Dir.mktmpdir do |bin|
       File.write(File.join(bin, "herdr"), "#!/bin/sh\nexit 1\n")

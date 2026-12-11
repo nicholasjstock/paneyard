@@ -304,7 +304,7 @@ module Orchestrator
       def request(method, timeout: REQUEST_TIMEOUT_SECONDS, **params)
         id = "paneyard:#{method}:#{SecureRandom.hex(4)}"
         Timeout.timeout(timeout) do
-          socket = UNIXSocket.new(socket_path)
+          socket = connect(socket_path)
           begin
             socket.write("#{JSON.generate(id:, method:, params:)}\n")
             line = socket.gets
@@ -321,6 +321,16 @@ module Orchestrator
         raise TimedOut, "herdr #{method} timed out after #{timeout}s"
       rescue JSON::ParserError => e
         raise Unreachable, "herdr sent an unparseable response to #{method}: #{e.message}"
+      end
+
+      # A path longer than the platform's sun_path (104 bytes on macOS, 108 on
+      # Linux) is an ArgumentError from Ruby, not an Errno: no herdr can be
+      # listening there, so it is Unreachable like a missing socket. A
+      # scratch HOME under macOS's /private/var/folders/.../T/ is long enough.
+      def connect(path)
+        UNIXSocket.new(path)
+      rescue ArgumentError => e
+        raise Unreachable, "herdr is not running (#{e.message}: #{path})"
       end
     end
   end

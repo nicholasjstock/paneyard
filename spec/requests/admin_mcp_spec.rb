@@ -52,6 +52,19 @@ RSpec.describe "the admin MCP endpoint", type: :request do
     expect(JSON.parse(response.body).dig("result", "tools")).to be_present
   end
 
+  # The client gets the mcp gem's bare "Internal error"; the log says why.
+  it "logs what a tool raised" do
+    host! "127.0.0.1"
+    allow(McpTools::GetSettingsTool).to receive(:present).and_raise(ArgumentError, "too long unix socket path")
+    allow(Rails.logger).to receive(:error).and_call_original
+
+    post_mcp(jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_settings", arguments: {} })
+
+    expect(JSON.parse(response.body).dig("error", "message")).to eq("Internal error")
+    expect(Rails.logger).to have_received(:error)
+      .with(a_string_starting_with("MCP tool get_settings raised ArgumentError: too long unix socket path"))
+  end
+
   it "keeps the admin mutations off the run endpoint" do
     expect(Orchestrator::RunMcpServer::TOOLS).not_to include(
       McpTools::RegisterWorkspaceTool, McpTools::CreateWorkspaceTool, McpTools::GetSettingsTool,
