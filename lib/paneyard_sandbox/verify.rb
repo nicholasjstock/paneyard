@@ -53,6 +53,9 @@ module PaneyardSandbox
       step("process backend: no herdr, reports, cost, permission prompt, survives a restart, taken over, closed") do
         verify_process_backend
       end
+      %w[cancel_run close_session].each do |tool|
+        step("command session: #{tool} on a running command kills its whole process group") { verify_command_stop(tool) }
+      end
       if @remote_runner
         step("remote runner: launched there, reports here over HTTP, closed, worktree reclaimed there") { verify_remote }
         moving = queue("move_run: a dirty run moved to the remote runner, reopened there, both worktrees kept", "dirty")
@@ -221,6 +224,36 @@ module PaneyardSandbox
         run = wait_for_run(scenario) { |detail| detail["status"] == "completed" }
         expect(!File.directory?(run["worktree"]), "clean worktree #{run['worktree']} was not reclaimed")
       end
+    end
+
+    # A command session (queue_run kind command) runs detached in a process
+    # group of its own, so stopping it is a signal to that group, which the
+    # sandbox allows only for a supervisor whose session is inside its root.
+    def verify_command_stop(tool)
+      result = @admin.call_tool("queue_run", workspace: @workspace, kind: "command", ref: "main",
+        command: "echo command-up; sleep 600 & wait")
+      scenario = Scenario.new(name: "command #{tool}", directive: nil, run_id: result.fetch("runId"))
+      wait_for_run(scenario) do |detail|
+        detail.dig("command", "state") == "up" && detail.dig("command", "logTail").to_s.include?("command-up")
+      end
+      pid = session_pid(scenario)
+      expect(group_alive?(pid), "command's process group #{pid} is not running")
+
+      @admin.call_tool(tool, runId: scenario.run_id, workspace: @workspace)
+      run = wait_for_run(scenario) { |detail| detail.dig("command", "state") == "ended" }
+      expect(run["status"] == "stopped", "status #{run['status']} after #{tool}")
+      deadline = Time.now + 20
+      sleep 0.2 while group_alive?(pid) && Time.now < deadline
+      expect(!group_alive?(pid), "#{tool} recorded the command as ended, but its process group #{pid} is still running")
+    ensure
+      Process.kill("KILL", -pid) if pid && group_alive?(pid)
+    end
+
+    def group_alive?(pgid)
+      Process.kill(0, -pgid)
+      true
+    rescue Errno::ESRCH
+      false
     end
 
     def message(scenario, text)
