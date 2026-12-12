@@ -278,6 +278,7 @@ module Orchestrator
     def prompt!(session, text)
       raise Error, "session #{session.id} is not live" unless session.live?
       raise Error, "session #{session.id} has no pane" if session.pane_gone?
+      raise Error, "run #{session.run.run_id} is a command session, which takes no input" if session.run.command?
 
       runner_for(session).send_prompt(session.herdr_pane_id, text)
       session.update!(status: "running", last_seen_at: Time.current)
@@ -303,6 +304,8 @@ module Orchestrator
     # was stopped on purpose, so it is left alone until they close it.
     def refresh!(session)
       return session if session.ended?
+      # No agent, no pane: its runner says whether its command still runs.
+      return CommandSession.refresh!(session) if session.run.command?
       return session if session.taken_over?
       return session if session.status == "starting" && session.created_at > STARTING_GRACE.ago
       return mark_pane_lost!(session) if session.pane_gone?

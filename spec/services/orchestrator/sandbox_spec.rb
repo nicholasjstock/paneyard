@@ -173,6 +173,25 @@ RSpec.describe Orchestrator::Sandbox do
     ENV.delete("PANEYARD_SANDBOX_REAL_HERDR")
   end
 
+  it "signals a command session's supervisor only when its session is under the root" do
+    sandbox_on!
+    spawn_supervisor = lambda do |dir|
+      # A stand-in with the supervisor's command line: ruby, the script, the session directory.
+      Process.spawn(RbConfig.ruby, "-e", "sleep 30", Rails.root.join("script", "command_session").to_s, dir, pgroup: true)
+    end
+    inside = spawn_supervisor.call(File.join(sandbox_root, "run_sessions", "command-sessions", "x-1"))
+    outside = spawn_supervisor.call(File.join(Dir.tmpdir, "elsewhere", "command-sessions", "x-1"))
+    sleep 0.2
+
+    expect(described_class.allows_signal?(inside)).to be(true)
+    expect(described_class.allows_signal?(outside)).to be(false)
+  ensure
+    [ inside, outside ].compact.each do |pid|
+      Process.kill("KILL", -pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
+  end
+
   it "refuses a network push destination before contacting it during finalization" do
     repository = create_source_checkout
     worktree = File.join(File.dirname(repository), "run")

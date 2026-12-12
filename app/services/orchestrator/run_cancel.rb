@@ -19,10 +19,15 @@ module Orchestrator
     class NotCancellable < StandardError; end
 
     REASON = "Cancelled by the operator before it started."
+    COMMAND_REASON = "Cancelled by the operator."
 
     module_function
 
     def call(run)
+      # A command session has no review to wait for: cancelling a running
+      # one stops it (CommandSession.stop!), its whole process group.
+      return CommandSession.stop!(run, reason: COMMAND_REASON) if run.command? && run.live_session
+
       check!(run)
       cancelled = Run.where(id: run.id, status: "queued").where.not(id: RunSession.live.select(:run_id))
         .update_all(status: "stopped", stopped_at: Time.current, stop_reason: REASON, updated_at: Time.current)

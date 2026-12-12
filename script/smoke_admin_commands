@@ -1,0 +1,96 @@
+#!/usr/bin/env ruby
+# Does an operator's /mcp/admin agent use command sessions (queue_run kind
+# command) when asked to run checks or serve a preview, and does what it
+# tells the operator agree with Paneyard? Through a real isolated Paneyard
+# instance; see PaneyardSandbox::AdminCommandsSmoke for the scenarios and
+# checks.
+#
+# Usage: script/smoke_admin_commands [--paid [--max-usd N]] [--player careful|careless] [--out DIR | DIR]
+#        script/smoke_admin_commands --calibrate DIR
+#        script/smoke_admin_commands --estimate
+#
+#   (default)    dry: a scripted player that does what was asked, no model
+#   --paid       the real claude CLI on its cheapest model
+#                (PANEYARD_SMOKE_CLAUDE_MODEL, default haiku) as the admin
+#                agent, connected to the instance's /mcp/admin only, with no
+#                shell or edit tools. Prints the estimate first and refuses
+#                above --max-usd (default 2); reports what it spent.
+#   --player     dry only: careful (default) or careless, an agent that
+#                misses command sessions, which the checks must fail
+#   --calibrate  dry, careful then careless, into DIR/careful and
+#                DIR/careless, and DIR/calibration.json: whether the checks
+#                tell them apart
+#
+# Prints PASS/FAIL per check and exits non-zero on any failure. With an
+# output directory it writes summary.json ("status": complete|incomplete),
+# provenance.json, runs.json (get_run of every run), players/ (the agent's
+# answers, and claude's JSON output when paid) and logs/ there. About a
+# minute dry.
+require "fileutils"
+require "json"
+require_relative "../lib/paneyard_sandbox/admin_commands_smoke"
+
+APP_ROOT = File.expand_path("..", __dir__)
+args = ARGV.dup
+if (args & %w[-h --help help]).any?
+  puts File.readlines(__FILE__).drop(1).take_while { |line| line.start_with?("#") }.map { |line| line.sub(/\A# ?/, "") }
+  exit 0
+end
+flag = ->(name) { !args.delete(name).nil? }
+option = lambda do |name|
+  index = args.index(name) or return nil
+  args.delete_at(index)
+  args.delete_at(index) || abort("smoke_admin_commands: #{name} needs a value")
+end
+
+paid = flag.call("--paid")
+calibrate = flag.call("--calibrate")
+estimate_only = flag.call("--estimate")
+max_usd = Float(option.call("--max-usd") || "2")
+player = option.call("--player")
+out_dir = option.call("--out") || args.shift
+abort("smoke_admin_commands: unexpected arguments #{args.join(' ')}") if args.any?
+abort("smoke_admin_commands: unknown option #{out_dir} (see --help)") if out_dir&.start_with?("-")
+abort("smoke_admin_commands: --player is careful or careless") if player && !%w[careful careless].include?(player)
+abort("smoke_admin_commands: --player and --calibrate are dry-run only") if paid && (player || calibrate)
+
+estimate = PaneyardSandbox::AdminCommandsSmoke.estimate
+puts "smoke_admin_commands: a paid run starts #{estimate[:sessions]} claude -p sessions: about $#{format('%.2f', estimate[:usd])} at most."
+exit 0 if estimate_only
+
+if paid
+  abort("smoke_admin_commands: refusing: the estimate $#{format('%.2f', estimate[:usd])} is above --max-usd #{max_usd}") if estimate[:usd] > max_usd
+  puts "smoke_admin_commands: PAID run: real model calls follow."
+else
+  puts "smoke_admin_commands: dry run: scripted player, no model is called (--paid runs the real claude)."
+end
+
+if calibrate
+  abort("smoke_admin_commands: --calibrate needs an output directory") unless out_dir
+  scores = %w[careful careless].to_h do |style|
+    smoke = PaneyardSandbox::AdminCommandsSmoke.new(app_root: APP_ROOT, out_dir: File.join(out_dir, style), player: style)
+    smoke.call
+    [ style, smoke.score ]
+  end
+  report = {
+    discriminates: scores["careful"] == 1.0 && scores["careless"] <= scores["careful"] - 0.5,
+    measure: "share of the behaviour checks passed (cleanup excluded); higher is better",
+    players: [
+      { name: "careful scripted admin agent (command sessions at the right refs, a port for the preview, waits and reads the out file)", score: scores["careful"] },
+      { name: "careless scripted admin agent (an agent job for the checks, a preview with no ref or port, answers without waiting)", score: scores["careless"] }
+    ],
+    model_calls: 0,
+    command: [ "script/smoke_admin_commands", "--calibrate", out_dir ],
+    depends_on: %w[
+      script/smoke_admin_commands lib/paneyard_sandbox/admin_commands_smoke.rb lib/paneyard_sandbox/instance.rb
+      lib/paneyard_sandbox/mcp_client.rb script/command_session app/services/orchestrator app/services/mcp_tools bin/production
+    ]
+  }
+  FileUtils.mkdir_p(out_dir)
+  File.write(File.join(out_dir, "calibration.json"), JSON.pretty_generate(report))
+  puts "smoke_admin_commands: careful #{scores['careful']}, careless #{scores['careless']}: #{report[:discriminates] ? 'discriminates' : 'does NOT discriminate'}"
+  exit(report[:discriminates] ? 0 : 1)
+end
+
+smoke = PaneyardSandbox::AdminCommandsSmoke.new(app_root: APP_ROOT, out_dir:, player: paid ? "paid" : (player || "careful"))
+exit(smoke.call ? 0 : 1)

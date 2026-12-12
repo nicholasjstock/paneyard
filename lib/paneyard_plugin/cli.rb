@@ -41,6 +41,11 @@ module PaneyardPlugin
                      ctrl+c detaches and leaves it running
         takeover RUN take over a process-backend job: stop its headless agent and resume
                      its conversation interactively in this terminal
+        command [--workspace NAME] [--ref REF] [--port] [--long-lived] [--timeout MINUTES]
+                [--env NAME=VALUE]... [--runner NAME] [--attach] -- COMMAND...
+                     queue a command session: COMMAND (no agent) in a checkout of the workspace
+                     at REF (default its base branch), its log and $PANEYARD_OUT in get_run;
+                     --attach follows its log (`paneyard attach` it later the same way)
         mcp-url      print /mcp/admin's URL (and show it as a herdr notification)
         menu-ui | queue-ui | runs-ui | lobby-ui | project-ui | report-ui | close-ui | layout-ui | setup-ui | mcp-ui
                      the interactive popups behind the plugin's actions
@@ -73,6 +78,7 @@ module PaneyardPlugin
       when "url" then puts(base_url)
       when "attach" then attach(argv[1])
       when "takeover" then takeover(argv[1])
+      when "command" then queue_command(argv.drop(1))
       when "mcp-url" then mcp_url
       when "menu-ui" then interactive { menu_ui }
       when "queue-ui" then interactive { queue_ui }
@@ -125,7 +131,62 @@ module PaneyardPlugin
       return take_over!(client, run_id, workspace) unless run["backend"] == "process"
 
       AttachView.new(client:, run_id:, workspace:, input: @in, out: @out, poll_seconds: @poll_seconds,
-        take_over: -> { take_over!(client, run_id, workspace) }).call
+        take_over: -> { take_over!(client, run_id, workspace) }, command: run["kind"] == "command").call
+    end
+
+    # `paneyard command [options] -- COMMAND...`: queue_run's kind command,
+    # in the workspace this directory is in unless --workspace names one.
+    def queue_command(argv)
+      options = { env: {} }
+      words = argv.dup
+      while (word = words.shift)
+        case word
+        when "--" then break
+        when "--workspace" then options[:workspace] = words.shift
+        when "--ref" then options[:ref] = words.shift
+        when "--runner" then options[:runner] = words.shift
+        when "--timeout" then options[:timeout] = Integer(words.shift.to_s, exception: false) || raise(Error, "--timeout takes minutes")
+        when "--port" then options[:port] = true
+        when "--long-lived" then options[:long_lived] = true
+        when "--attach" then options[:attach] = true
+        when "--env"
+          name, value = words.shift.to_s.split("=", 2)
+          raise Error, "--env takes NAME=VALUE" if name.to_s.empty? || value.nil?
+
+          options[:env][name] = value
+        else
+          words.unshift(word)
+          break
+        end
+      end
+      command = words.size == 1 ? words.first : Shellwords.join(words)
+      raise Error, "usage: paneyard command [options] -- COMMAND..." if command.to_s.strip.empty?
+
+      client = connect!
+      workspace = options[:workspace] || begin
+        dir = context_dir || Dir.pwd
+        WorkspaceMatch.workspace_for(client.workspaces, dir, repository: WorkspaceMatch.repository_of(dir).first)&.fetch("name")
+      end
+      raise Error, "#{Dir.pwd} is not in a Paneyard workspace; pass --workspace" unless workspace
+
+      queued = client.queue_command(command:, workspace:, ref: options[:ref], env: (options[:env] unless options[:env].empty?), port: options[:port],
+        long_lived: options[:long_lived], timeout_minutes: options[:timeout], runner: options[:runner])
+      puts "Queued #{queued.fetch('runId')}: `#{command}` at #{queued['ref']} on #{queued['runner']} " \
+        "(#{queued['longLived'] ? 'long-lived, ' : ''}timeout #{queued['timeoutMinutes']} minutes)."
+      return 0 unless options[:attach]
+
+      wait_until_started(client, queued.fetch("runId"), workspace)
+      AttachView.new(client:, run_id: queued.fetch("runId"), workspace:, input: @in, out: @out, poll_seconds: @poll_seconds,
+        take_over: -> { 0 }, command: true).call
+    end
+
+    def wait_until_started(client, run_id, workspace)
+      loop do
+        run = client.run(run_id, workspace:)
+        return if run["session"] || !%w[queued launching].include?(run["status"])
+
+        sleep @poll_seconds
+      end
     end
 
     # `paneyard takeover <run>`: take a process-backend job over in this
@@ -1192,6 +1253,7 @@ module PaneyardPlugin
         say run.dig("dependencies", "reason") if run.dig("dependencies", "reason")
         say dim(run["worktree"]) if run["worktree"]
         say "Launch error: #{run['launchError']}" if run["launchError"]
+        show_command(run["command"]) if run["kind"] == "command"
         say run["stopReason"] if run["stopReason"]
         # A headless job lives in a named herdr session of its own, which a
         # herdr pane cannot attach to (herdr refuses to nest): say how.
@@ -1203,14 +1265,14 @@ module PaneyardPlugin
         show_report(run)
         say ""
         options = []
-        options << "f to go to its herdr workspace" if live && session["herdrWorkspace"] && !attach
-        options << "c to close its session" if live
+        options << "f to go to its herdr workspace" if live && session["herdrWorkspace"] && !attach && run["kind"] != "command"
+        options << "c to close its session" if live && run["kind"] != "command"
         options << "o to reopen its session" if run["reopenable"]
         move_to = Array(run["moveTo"])
         options << (move_to.one? ? "m to move it to #{move_to.first}" : "m to move it to another runner") if move_to.any?
         waiting = %w[waiting blocked].include?(run.dig("dependencies", "state"))
         options << "s to start it without waiting" if waiting
-        cancellable = run["status"] == "queued" && !live
+        cancellable = (run["status"] == "queued" && !live) || (live && run["kind"] == "command")
         options << "x to cancel it" if cancellable
         options += [ "r to re-read", "b back", "q quit" ]
         case ask("#{options.join(', ')}: ")
@@ -1358,8 +1420,26 @@ module PaneyardPlugin
       say error.payload["message"] || error.message
     end
 
+    # A command session's state, log tail, port and out files (get_run's
+    # command).
+    def show_command(command)
+      return unless command
+
+      say bold("Command: #{command['command']}")
+      say dim("at #{command['ref']}#{" (#{command['commit'][0, 12]})" if command['commit']} · #{command['state']}" \
+        "#{" · exit #{command['exitStatus']}" unless command['exitStatus'].nil?}#{" · port #{command['port']}" if command['port']}")
+      say dim("Out files: #{command['outFiles'].map { |file| file['path'] }.join(', ')}") if Array(command["outFiles"]).any?
+      say dim(command["logTail"].to_s.lines.last(10).join.rstrip) unless command["logTail"].to_s.strip.empty?
+    end
+
     def cancel!(client, workspace, run)
       say ""
+      if run["kind"] == "command" && run.dig("session", "live")
+        return say("Left it running.") unless ask("Stop #{run.fetch('runId')} and everything it started? [y/N] ")&.downcase == "y"
+
+        cancelled = client.cancel(run.fetch("runId"), workspace: workspace.fetch("name"))
+        return say(bold("Stopped. Run #{cancelled.fetch('status')}."))
+      end
       say "Cancelling takes it out of the queue: it never starts, and runs queued after it show as blocked."
       say "Reopening it later queues it again."
       return say("Left it queued.") unless ask("Cancel #{run.fetch('runId')}? [y/N] ")&.downcase == "y"

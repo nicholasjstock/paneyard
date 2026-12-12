@@ -244,6 +244,11 @@ module PaneyardSandbox
         "PANEYARD_SANDBOX" => "1",
         "PANEYARD_SANDBOX_ROOT" => root,
         "PANEYARD_STORAGE_DIR" => storage_dir,
+        # Sessions' runtime files under the root too, not the app's
+        # tmp/run_sessions: a command session's supervisor is signalled only
+        # when its directory is inside the root (Orchestrator::Sandbox
+        # .allows_signal?), so outside it cancel and close killed nothing.
+        "PANEYARD_RUNTIME_DIR" => File.join(root, "run_sessions"),
         "PANEYARD_RAILS_URL" => port && "http://127.0.0.1:#{port}",
         "HERDR_SOCKET_PATH" => herdr_socket_path,
         "PANEYARD_RUN_TOKEN" => nil,

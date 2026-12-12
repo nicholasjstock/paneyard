@@ -41,9 +41,10 @@ module Orchestrator
         # capabilities: what this runner's code can do that an older one's
         # could not; "herdr_sessions" is headless runs (HerdrSessions),
         # "shared_herdr_sessions" headless runs sharing one named session,
-        # "process_backend" sessions without herdr (Runner::Process).
+        # "process_backend" sessions without herdr (Runner::Process),
+        # "command_sessions" commands without an agent (Runner::Command).
         answer = { "hostname" => Socket.gethostname, "runtime_root" => runtime_root,
-          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend] }
+          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend command_sessions] }
         herdr ? answer.merge("herdr" => HerdrPresence.status) : answer
       end
 
@@ -277,6 +278,7 @@ module Orchestrator
 
       # Submits text to the agent as its own live input.
       def send_prompt(pane_id, text)
+        raise Error, "a command session takes no input" if Command.own?(pane_id)
         return Process.send_prompt(runtime_root, pane_id, text) if Process.own?(pane_id)
 
         session, pane_id = HerdrSessions.split(pane_id)
@@ -289,6 +291,7 @@ module Orchestrator
       # A process-backend session has no screen: this is the tail of its
       # transcript.
       def snapshot(pane_id, lines:, source: "recent")
+        return Command.snapshot(runtime_root, pane_id, lines:) if Command.own?(pane_id)
         return Process.snapshot(runtime_root, pane_id, lines:) if Process.own?(pane_id)
 
         session, pane_id = HerdrSessions.split(pane_id)
@@ -304,6 +307,8 @@ module Orchestrator
       # (Process.transcript), for `paneyard attach`; nil for a herdr session,
       # which has a pane to look at instead.
       def transcript(pane_id, from:)
+        return Command.transcript(runtime_root, pane_id, from:) if Command.own?(pane_id)
+
         Process.transcript(runtime_root, pane_id, from:) if Process.own?(pane_id)
       end
 
@@ -335,6 +340,7 @@ module Orchestrator
       #
       # A process-backend session has no workspace: its process is stopped.
       def close_workspace(workspace_id, path: nil)
+        return Command.stop(runtime_root, workspace_id) if Command.own?(workspace_id)
         return Process.close(runtime_root, workspace_id) if Process.own?(workspace_id)
         return close_workspace!(workspace_id, path:) if HerdrSessions.split(workspace_id).first
 
@@ -353,6 +359,7 @@ module Orchestrator
       # so in a shared session an id kept by a job that has since ended can
       # name another job's workspace.
       def close_workspace!(workspace_id, path: nil)
+        return Command.stop(runtime_root, workspace_id) if Command.own?(workspace_id)
         return Process.close(runtime_root, workspace_id) if Process.own?(workspace_id)
 
         session, workspace_id = HerdrSessions.split(workspace_id)
@@ -365,6 +372,31 @@ module Orchestrator
         end
         HerdrSessions.stop!(session) unless HerdrSessions.shared_name?(session)
         nil
+      end
+
+      # --- Command sessions (Runner::Command) -------------------------------
+      #
+      # A command the operator queued (queue_run's kind command), with no
+      # agent: checked out at a commit and run in its own process group. Its
+      # ids are "command//<key>"; close_workspace stops it, snapshot and
+      # transcript read its log.
+
+      # Starts it: { "id", "pid", "target_root", "commit", "port", "out_dir",
+      # "log_path" }. See Command.start for the spec.
+      def start_command(spec)
+        Command.start(spec, runtime_root:)
+      end
+
+      # Whether it still runs, how it ended, its log's tail and its out
+      # files; nil when there is no such session here.
+      def command_state(id)
+        Command.state(runtime_root, id)
+      end
+
+      # One of its out files: { "path", "bytes", "content", "truncated",
+      # "encoding"? }.
+      def read_command_file(id, path:)
+        Command.read_file(runtime_root, id, path:)
       end
 
       # The operator taking a process-backend session over in their own

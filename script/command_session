@@ -1,0 +1,85 @@
+#!/usr/bin/env ruby
+# Runs one command session's command (Orchestrator::Runner::Command,
+# docs/operating.md "Command sessions"). Plain Ruby: it never loads Rails or
+# Bundler, so it outlives any restart of the Paneyard process that started it.
+#
+#   script/command_session <session dir>
+#
+#   launch.json   what to run: { "command", "cwd", "timeout_seconds" }
+#                 (written by the runner, mode 0600; the environment is this
+#                 script's own, which the runner set)
+#   output.log    the command's stdout and stderr, together
+#   exit.json     written once it ends: { "status", "signal", "reason", "at" },
+#                 reason "exited", "stopped" (SIGTERM to the group: cancel or
+#                 close) or "timeout"
+#
+# This script leads the session's process group and the command runs in it,
+# so a signal to the group reaches every process the command started. When
+# the command ends, for whatever reason, whatever it left behind in the group
+# is killed: a command session leaves nothing running.
+require "json"
+require "time"
+
+class CommandSession
+  POLL_SECONDS = 0.1
+  # After SIGTERM to the group (timeout, or a stop), how long the command
+  # gets before SIGKILL.
+  STOP_GRACE_SECONDS = 10
+
+  def initialize(dir)
+    @dir = dir
+    @launch = JSON.parse(File.read(File.join(dir, "launch.json")))
+    @reason = nil
+  end
+
+  def run
+    Signal.trap("TERM") { @reason ||= "stopped" }
+    Signal.trap("INT") { @reason ||= "stopped" }
+    log = File.open(File.join(@dir, "output.log"), "a")
+    pid = Process.spawn("/bin/sh", "-c", @launch.fetch("command"), chdir: @launch.fetch("cwd"), in: File::NULL, out: log, err: log)
+    log.close
+    status = wait(pid)
+    record(status)
+  ensure
+    # Leftovers: anything the command started in its group and left running.
+    Process.kill("KILL", -Process.getpgrp) rescue nil
+  end
+
+  private
+
+  def wait(pid)
+    timeout = @launch["timeout_seconds"]&.to_f
+    deadline = timeout && monotonic + timeout
+    stop_by = nil
+    loop do
+      _pid, status = Process.wait2(pid, Process::WNOHANG)
+      return status if status
+
+      if @reason.nil? && deadline && monotonic > deadline
+        @reason = "timeout"
+        Process.kill("TERM", -Process.getpgrp) rescue nil
+      end
+      stop_by ||= monotonic + STOP_GRACE_SECONDS if @reason
+      if stop_by && monotonic > stop_by
+        Process.kill("KILL", pid) rescue nil
+        return Process.wait2(pid).last
+      end
+      sleep POLL_SECONDS
+    end
+  end
+
+  def record(status)
+    exit_status = status.exitstatus || 128 + status.termsig.to_i
+    signal = status.termsig && Signal.signame(status.termsig)
+    path = File.join(@dir, "exit.json")
+    File.write("#{path}.tmp", JSON.generate("status" => exit_status, "signal" => signal, "reason" => @reason || "exited",
+      "at" => Time.now.utc.iso8601))
+    File.rename("#{path}.tmp", path)
+  end
+
+  def monotonic
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+end
+
+CommandSession.new(ARGV.fetch(0)).run if $PROGRAM_NAME == __FILE__

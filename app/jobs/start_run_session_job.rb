@@ -16,7 +16,11 @@ class StartRunSessionJob < ApplicationJob
 
     # A run with a session already behind it was reopened by the operator
     # (Orchestrator::SessionReopen): the new one picks up from the last.
-    Orchestrator::RunSessionRunner.start!(run, reopening: run.latest_session)
+    if run.command?
+      Orchestrator::CommandSession.start!(run)
+    else
+      Orchestrator::RunSessionRunner.start!(run, reopening: run.latest_session)
+    end
     # Still launching unless the session already reported (awaiting_review),
     # which must stand.
     run.with_lock do

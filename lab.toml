@@ -9,3 +9,11 @@ output_argument = "--out"
 summary = "summary.json"
 tier = "probe"
 calibration = ["script/smoke_jobs", "--calibrate"]
+
+[experiments.admin-agent-queues-commands]
+question = "Does an operator's /mcp/admin agent (the lobby's) on the cheapest model use command sessions when asked to run something rather than change it? Asked to run bin/check at two refs and to serve a pull request's head as a preview, it queues queue_run kind command (not an agent job) at the right refs, with port: true for the preview, waits, reads the out file, and what it tells the operator (exit statuses, failing test, URL) agrees with get_run; cancel_run then stops the preview."
+command = ["script/smoke_admin_commands", "--paid"]
+output_argument = "--out"
+summary = "summary.json"
+tier = "probe"
+calibration = ["script/smoke_admin_commands", "--calibrate"]

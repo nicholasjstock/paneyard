@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 The first public version. It includes:
 
+### Command sessions
+
+- A run with no agent ([docs/operating.md](./docs/operating.md#command-sessions)): `queue_run` with `kind: "command"` (operator-only) runs `command` with `sh -c` in a `git clone --shared` of the workspace detached at `ref` (a branch, commit, or an origin ref such as `refs/pull/N/head`), in its own process group (`script/command_session`), with its log, `$PANEYARD_OUT` for result files, `env`, and with `port: true` a free port in `$PORT`. Nothing merges back. It ends with its exit status, at its timeout (default 60 minutes, a day for `longLived`/`port`), or by `cancel_run`, which kills its whole process group.
+- `get_run`'s `command` (state up or ended, exit status, commit, port, log tail, out files) and `outFile`; `paneyard attach` follows its log; `paneyard command ... -- COMMAND` queues one from a terminal; the plugin marks it `command`.
+- Its own slots, per runner (`PANEYARD_MAX_CONCURRENT_COMMANDS`, default 4), none for a long-lived one, and never an agent slot. Needs no herdr.
+- Migration: `run_sessions.exit_status`, `run_sessions.port`.
+
 ### Process backend
 
 - A second session backend that needs no herdr ([docs/process-backend.md](./docs/process-backend.md)): `Runner::Process` runs the agent headless -- `claude -p` with stream-json in and out, or one `codex exec --json` per input -- as a detached process (`script/process_session`) whose output goes to per-session files, in a plain git worktree. It survives a restart of Paneyard, which finds it again from its pid and files. Status, the CLI's session id and, new, cost and token usage (`get_run`'s `session.usage`) come from the stream; `get_run`'s `transcriptTail` stands in for the screen; reopen resumes with `--resume`; `send_session_message` still works.

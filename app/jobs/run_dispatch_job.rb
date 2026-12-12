@@ -13,17 +13,20 @@ class RunDispatchJob < ApplicationJob
   # is passed over, not waited on, so runs for another runner with room still
   # start. A run whose dependencies are not merged yet is passed over too: it
   # stays queued, holds no slot, and runs queued after it go first.
+  #
+  # A command session takes a command slot instead (CommandSession.slots),
+  # or none when it is long-lived, so agents and commands never wait on
+  # each other.
   def perform
     slots = Orchestrator::RunConcurrency.slots
-    return unless slots.any?
+    commands = Orchestrator::CommandSession.slots
 
     Orchestrator::RunQueue.queued.each do |candidate|
-      break unless slots.any?
-      next unless slots.free_on?(candidate.runner_id)
+      next unless candidate.command? ? commands.free?(candidate) : slots.free_on?(candidate.runner_id)
       next unless Orchestrator::RunQueue.eligible?(candidate)
       next unless claim(candidate)
 
-      slots.take(candidate.runner_id)
+      candidate.command? ? commands.take(candidate) : slots.take(candidate.runner_id)
       StartRunSessionJob.perform_later(candidate.id)
     end
   end

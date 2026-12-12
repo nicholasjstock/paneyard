@@ -17,6 +17,9 @@ class Run < ApplicationRecord
   ]
 
   LAUNCHER_VARIANTS = %w[claude codex].freeze
+  # A command session's launcher_variant (queue_run's kind command,
+  # Orchestrator::CommandSession): a command, no agent.
+  COMMAND = "command".freeze
   # How its session runs (Orchestrator::JobConfig): in the operator's herdr
   # like any run, or headless, in a dedicated named herdr session of its own
   # that nobody sees until they attach to it.
@@ -57,7 +60,7 @@ class Run < ApplicationRecord
   # named one), so changing the workspace's default later does not move it.
   validates :base_branch, presence: true, format: { with: Orchestrator::GitRef::BRANCH_FORMAT, message: "is not a valid branch name" }
   # On create only: runs from before opencode was dropped still settle.
-  validates :launcher_variant, inclusion: { in: LAUNCHER_VARIANTS }, on: :create
+  validates :launcher_variant, inclusion: { in: [ *LAUNCHER_VARIANTS, COMMAND ] }, on: :create
   # Blank means the driver's default (Orchestrator::DefaultModels). A model id
   # becomes one argv element of the session's command line, so it may never
   # look like a flag.
@@ -127,6 +130,18 @@ class Run < ApplicationRecord
 
   def headless?
     execution_mode == "headless"
+  end
+
+  # A command session: a command in a checkout at a commit, with no agent,
+  # no branch and nothing merged back (Orchestrator::CommandSession).
+  def command?
+    launcher_variant == COMMAND
+  end
+
+  # A server-like command (port or longLived): up until cancelled or its
+  # timeout, and holding no command slot.
+  def long_lived_command?
+    command? && job_config["long_lived"] == true
   end
 
   def local_handoff?

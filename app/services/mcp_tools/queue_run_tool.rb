@@ -28,10 +28,23 @@ module McpTools
       "(an agent in a herdr pane) or process (a headless CLI process with no herdr, its transcript and cost in get_run); " \
       "default the workspace's, else the instance's, else herdr. clientKey: your own name for this job; a second " \
       "queue_run with the same clientKey in the workspace queues nothing and answers with the run the first made " \
-      "(duplicate: true), so a call whose answer was lost can simply be sent again."
+      "(duplicate: true), so a call whose answer was lost can simply be sent again. " \
+      "Operator-only (/mcp/admin): kind command queues a command session instead of an agent job -- `command` (a " \
+      "shell string, run as given) in a fresh checkout of the workspace at `ref` (a branch, tag or commit, or a ref " \
+      "fetched from origin such as refs/pull/N/head; default baseBranch), with `env`, $PANEYARD_OUT for result files " \
+      "and, with port: true, a free port in $PORT. Nothing merges back. It ends with its exit status (0 done, else " \
+      "failed) or at timeoutMinutes (default 60; a day for longLived or port, which are up until cancelled); " \
+      "get_run shows its state, log tail, port and out files, cancel_run stops it. It needs no driver or model and " \
+      "takes no agent slot."
     input_schema(
       properties: {
-        task: { type: "string" },
+        task: { type: "string", description: "The job's brief. Required for an agent job; for kind command, a label (default: the command)." },
+        kind: { type: "string", enum: %w[agent command], description: "agent (default): an agent session. command: a command session (operator-only), see command." },
+        command: { type: "string", description: "kind command: the shell command to run (sh -c), in a checkout at ref." },
+        env: { type: "object", additionalProperties: { type: "string" }, description: "kind command: environment variables for the command, on top of the runner's own." },
+        port: { type: "boolean", description: "kind command: a free port in $PORT, shown by get_run. Makes it long-lived." },
+        longLived: { type: "boolean", description: "kind command: a server-like command, up until cancelled or its timeout (default a day); takes no command slot." },
+        ref: { type: "string", description: "kind command: the branch, tag, commit or origin ref (refs/pull/N/head) to check out (default baseBranch)." },
         workspace: { type: "string", description: "Workspace name to queue the run in. Required from outside a run." },
         baseBranch: { type: "string", description: "Local branch to start from and merge back into (default: the workspace's defaultBaseBranch)." },
         driver: { type: "string", enum: Run::LAUNCHER_VARIANTS, description: "Which agent runs it (default claude)." },
@@ -51,11 +64,22 @@ module McpTools
         clientKey: { type: "string", description: "Your own name for this job (at most 200 characters), unique in the workspace. Asking again with the same one queues nothing: it answers with the run already queued, and duplicate: true, whatever else the second call says." },
         herdrSession: { type: "string", description: "headless only: a named herdr session shared with other headless jobs (lowercase letters, digits and hyphens; not \"default\", not starting \"pyd-\"), each job a workspace of its own in it. Started if need be and never stopped by Paneyard. Default: a session of the job's own." }
       },
-      required: %w[task]
+      required: []
     )
 
-    def self.call(task:, server_context:, workspace: nil, baseBranch: nil, driver: nil, model: nil, after: nil, runner: nil,
-                  instructions: nil, finishPolicy: nil, mode: nil, artifacts: nil, successors: nil, timeoutMinutes: nil, herdrSession: nil, backend: nil, clientKey: nil)
+    def self.call(server_context:, task: nil, workspace: nil, baseBranch: nil, driver: nil, model: nil, after: nil, runner: nil,
+                  instructions: nil, finishPolicy: nil, mode: nil, artifacts: nil, successors: nil, timeoutMinutes: nil, herdrSession: nil, backend: nil, clientKey: nil,
+                  kind: nil, command: nil, env: nil, port: nil, longLived: nil, ref: nil)
+      unless kind.blank? || kind == "agent"
+        raise ArgumentError, "kind must be agent or command" unless kind == Orchestrator::CommandSession::KIND
+
+        return queue_command(server_context:, task:, workspace:, baseBranch:, after:, runner:, clientKey:, timeoutMinutes:,
+          command:, env:, port:, longLived:, ref:,
+          agent_only: { driver:, model:, instructions:, finishPolicy:, mode:, artifacts:, successors:, herdrSession:, backend: })
+      end
+      if [ command, env, port, longLived, ref ].any? { |value| !value.nil? }
+        raise ArgumentError, "command, env, port, longLived and ref are for kind command"
+      end
       raise ArgumentError, "task is required" if task.blank?
 
       target = WorkspaceResolution.resolve!(server_context:, workspace:, explicit: true)
@@ -113,10 +137,60 @@ module McpTools
       ToolResponse.error(error.message)
     end
 
+    # kind command (Orchestrator::CommandSession): the operator's only, since
+    # it runs whatever it is given on the runner.
+    def self.queue_command(server_context:, task:, workspace:, baseBranch:, after:, runner:, clientKey:, timeoutMinutes:, command:, env:,
+                           port:, longLived:, ref:, agent_only:)
+      if WorkspaceResolution.caller_run(server_context)
+        raise ArgumentError, "only the operator (/mcp/admin) can queue a command session"
+      end
+      given = agent_only.select { |_name, value| value.present? }.keys
+      raise ArgumentError, "#{given.join(', ')} #{given.one? ? 'is' : 'are'} for an agent job, not kind command" if given.any?
+
+      target = WorkspaceResolution.resolve!(server_context:, workspace:, explicit: true)
+      client_key = clientKey.to_s.strip.presence
+      raise ArgumentError, "clientKey is at most 200 characters" if client_key && client_key.length > 200
+      if client_key && (existing = target.runs.find_by(client_key:))
+        return ToolResponse.structured(answer(existing, target).merge(duplicate: true))
+      end
+
+      config = Orchestrator::CommandSession.config!(command:, env:, ref:, port:, long_lived: longLived, timeout_minutes: timeoutMinutes)
+      machine = Orchestrator::RunRunner.choose!(target, runner, caller_run: nil)
+      base_branch = Orchestrator::RunBaseBranch.for(target, baseBranch)
+      dependencies = Orchestrator::RunDependencies.validate!(after, workspace: target, base_branch:)
+      run = target.runs.new(
+        runner: machine, run_id: "run-#{Time.current.strftime('%Y%m%d-%H%M%S')}-#{SecureRandom.hex(2)}",
+        task: task.presence || command, base_branch:, launcher_variant: Run::COMMAND, target_root: planned_root(target, machine),
+        status: "queued", launched_by: "mcp", dependency_run_ids: dependencies.map(&:run_id), client_key:, job_config: config
+      )
+      begin
+        run.save!
+      rescue ActiveRecord::RecordNotUnique
+        existing = client_key && target.runs.find_by(client_key:)
+        raise unless existing
+
+        return ToolResponse.structured(answer(existing, target).merge(duplicate: true))
+      end
+      RunDispatchJob.perform_later
+      ToolResponse.structured(answer(run, target))
+    rescue Orchestrator::CommandSession::Invalid => error
+      ToolResponse.error(error.message, code: "job_config_invalid")
+    end
+
     # What queue_run says of a run: the one it just queued, or the one an
     # earlier call with the same clientKey did.
     def self.answer(run, target)
       machine = run.runner
+      if run.command?
+        return {
+          run_id: run.run_id, kind: Orchestrator::CommandSession::KIND, workspace: target.name, runner: machine.name,
+          command: run.job_config["command"], ref: Orchestrator::CommandSession.ref(run), status: run.status,
+          long_lived: run.long_lived_command?, port: run.job_config["port"], timeout_minutes: run.timeout_minutes,
+          after: run.dependency_run_ids.presence, client_key: run.client_key,
+          command_capacity: { limit_per_runner: Orchestrator::CommandSession.limit,
+                              in_flight: Orchestrator::CommandSession.in_flight_by_runner.fetch(machine.id, 0) }
+        }.compact
+      end
       response = {
         run_id: run.run_id,
         workspace: target.name,
