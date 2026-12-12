@@ -377,11 +377,15 @@ module Orchestrator
       # is stopped no herdr has it, and git removes it, never the operator's
       # herdr.
       #
-      # A process-backend worktree (Runner::Process) was made by git, and git
-      # removes it.
+      # A process-backend worktree (Runner::Process) or a multi-repository
+      # job's (Runner::Jobs) was made by git, and git removes it.
       def remove!(repository, path, force: false)
         guard_sandbox!(repository)
-        return git!(repository, "worktree", "remove", *("--force" if force), path.to_s) if Process.worktree?(path)
+        if Process.worktree?(path)
+          git!(repository, "worktree", "remove", *("--force" if force), path.to_s)
+          # A multi-repository job's directory goes with its last worktree.
+          return Jobs.worktree_removed(path)
+        end
 
         session = HerdrSessions.worktree_session(path)
         if session

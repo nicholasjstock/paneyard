@@ -1,3 +1,4 @@
+require "fileutils"
 require "open3"
 require "rubygems/package"
 require "securerandom"
@@ -139,7 +140,7 @@ module Orchestrator
       # (a copy of work that is still on the source machine) is removed, a
       # branch it created is deleted. Returns provision_worktree's hash plus
       # "head", "branch_created", "fingerprint".
-      def import(repository_path:, branch:, base_branch:, label:, head:, bundle: nil, worktree: nil, replaceable: [])
+      def import(repository_path:, branch:, base_branch:, label:, head:, bundle: nil, worktree: nil, replaceable: [], job: nil)
         repository = repository!(repository_path)
         raise Error, "#{branch.inspect} is not a valid branch name" unless GitRef.branch?(branch)
 
@@ -153,7 +154,18 @@ module Orchestrator
           reuse = prepare_branch!(repository, branch:, head:, replaceable:)
           branch_created = reuse == :created
           reuse = nil unless reuse.is_a?(String)
-          provisioned = Worktrees.provision!(repository_path: repository, branch:, base_branch:, label:, current_target_root: reuse)
+          provisioned =
+            if job
+              # A multi-repository job's worktree, in its directory (Jobs).
+              job = job.to_h.transform_keys(&:to_s)
+              root = Jobs.root_for(job.fetch("root_repository"), branch)
+              Sandbox.guard_path!(root, "make a job directory in")
+              FileUtils.mkdir_p(root)
+              Jobs.worktree!(root, { "name" => job.fetch("name"), "repository_path" => repository.to_s, "branch" => branch,
+                                     "base_branch" => base_branch }).merge("workspace_id" => nil)
+            else
+              Worktrees.provision!(repository_path: repository, branch:, base_branch:, label:, current_target_root: reuse)
+            end
           target = Pathname(provisioned.fetch("target_root"))
           actual = git!(target, "rev-parse", "HEAD").strip
           raise Error, "The new worktree #{target} is at #{actual}, not the run's #{head}" unless actual == head
@@ -273,7 +285,7 @@ module Orchestrator
           end
         elsif provisioned
           begin
-            Herdr.workspace_close(provisioned.fetch("workspace_id"))
+            Herdr.workspace_close(provisioned.fetch("workspace_id")) if provisioned["workspace_id"]
           rescue Herdr::Error
             nil
           end

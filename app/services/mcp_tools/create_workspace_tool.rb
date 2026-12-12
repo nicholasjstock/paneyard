@@ -24,7 +24,9 @@ module McpTools
       "is also the GitHub repository's and the workspace's; owner defaults to the defaultGithubOwner setting, else " \
       "the gh user. Everything is checked first and nothing is done if anything is wrong; every problem comes back " \
       "with how to fix it. If a step then fails, it removes only a directory it made itself and nothing on GitHub, " \
-      "says what exists, and calling it again with the same arguments carries on from there. On success, returns the " \
+      "says what exists, and calling it again with the same arguments carries on from there. With addTo (an existing " \
+      "workspace) the project becomes another repository of that workspace, named name, instead of a workspace of its " \
+      "own. On success, returns the " \
       "workspace as list_workspaces shows it, plus originUrl, githubUrl, steps (what was done) and notes."
     input_schema(
       properties: {
@@ -33,16 +35,20 @@ module McpTools
         owner: { type: "string", description: "GitHub user or organization of the repository. Defaults to the defaultGithubOwner setting, else the logged-in gh user." },
         visibility: { type: "string", enum: %w[private public internal], description: "Visibility of a repository it creates. Default private." },
         description: { type: "string", description: "One line about the project, for a README it writes and a GitHub repository it creates." },
-        runner: { type: "string", description: "The runner (machine) to make it on, from list_runners. Defaults to the local runner." }
+        runner: { type: "string", description: "The runner (machine) to make it on, from list_runners. Defaults to the local runner." },
+        addTo: { type: "string", description: "An existing workspace to add the project to as another of its repositories (named name), instead of registering a workspace of its own." }
       },
       required: []
     )
 
-    def self.call(server_context:, name: nil, owner: nil, visibility: nil, path: nil, description: nil, runner: nil)
+    def self.call(server_context:, name: nil, owner: nil, visibility: nil, path: nil, description: nil, runner: nil, addTo: nil)
+      add_to = addTo.present? ? Workspace.find_by(name: addTo.to_s.strip) : nil
+      return ToolResponse.error("No workspace named #{addTo.inspect}.", code: "workspace_not_found") if addTo.present? && add_to.nil?
+
       workspace, result = Orchestrator::WorkspaceCreation.create(
         name: name.to_s.strip.presence, owner: owner.to_s.strip.presence, visibility: visibility.to_s.strip.presence,
         path: path.to_s.strip.presence, description: description.to_s.strip.presence,
-        runner: Orchestrator::RunRunner.named!(runner)
+        runner: Orchestrator::RunRunner.named!(runner), add_to:
       )
       return created(workspace, result) if workspace
 

@@ -30,7 +30,10 @@ module Orchestrator
       # A headless session's workspace is its own named herdr session, which
       # goes either way (Runner::Local#close_workspace); in a shared one it is
       # only its own workspace, as for an interactive run.
-      if workspace_id.present? && (released[:worktree] != "removed" || (session.headless? && !session.shared_herdr_session?))
+      # A multi-repository job's worktrees are git's, so removing them closes
+      # nothing: its workspace is closed either way.
+      if workspace_id.present? && (released[:worktree] != "removed" || (session.headless? && !session.shared_herdr_session?) ||
+          run.multi_repository?)
         runner = Runner.for(run)
         owner = RunSessionRunner.workspace_owner(session)
         strict_workspace ? runner.close_workspace!(workspace_id, **owner) : runner.close_workspace(workspace_id, **owner)

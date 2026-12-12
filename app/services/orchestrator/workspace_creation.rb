@@ -43,7 +43,11 @@ module Orchestrator
 
     # Returns the runner's plan (Runner::Local#check_project) with "name" and
     # every problem, the workspace's own included.
-    def check(name: nil, owner: nil, visibility: nil, path: nil, runner: nil)
+    #
+    # `add_to` (a Workspace) makes the project another repository of that
+    # workspace (docs/multi-repository.md) instead of a workspace of its own:
+    # its name then only has to be free among the workspace's repositories.
+    def check(name: nil, owner: nil, visibility: nil, path: nil, runner: nil, add_to: nil)
       runner ||= RegisteredRunner.local
       path, name, problems = resolve(name:, path:, runner:)
       return blank_plan(path, name).merge("problems" => problems) if problems.any?
@@ -51,7 +55,16 @@ module Orchestrator
       plan = runner_call(runner) do |runner|
         runner.check_project(path:, name:, owner: owner.presence || Setting["default_github_owner"], visibility:)
       end
-      plan.merge("name" => name, "problems" => conflicts(name, plan, runner) + plan.fetch("problems"))
+      own = add_to ? repository_conflicts(add_to, name, plan, runner) : conflicts(name, plan, runner)
+      plan.merge("name" => name, "problems" => own + plan.fetch("problems"))
+    end
+
+    def repository_conflicts(workspace, name, plan, runner)
+      problems = WorkspaceRegistration.conflicts(name: workspace.name, repository_path: plan["repository_path"], workspace:, runner:)
+      if workspace.repository_names.include?(name)
+        problems << problem("repository_name_taken", "Workspace #{workspace.name.inspect} already has a repository named #{name.inspect}.")
+      end
+      problems
     end
 
     # Returns [workspace or nil, result]: check's plan, plus what the runner
@@ -59,9 +72,9 @@ module Orchestrator
     # "remaining", and "message" when something went wrong), plus
     # "registration_problems" when the project is ready but could not be
     # registered.
-    def create(name: nil, owner: nil, visibility: nil, path: nil, description: nil, runner: nil)
+    def create(name: nil, owner: nil, visibility: nil, path: nil, description: nil, runner: nil, add_to: nil)
       runner ||= RegisteredRunner.local
-      checked = check(name:, owner:, visibility:, path:, runner:)
+      checked = check(name:, owner:, visibility:, path:, runner:, add_to:)
       return [ nil, checked ] if checked.fetch("problems").any?
 
       made = runner_call(runner) do |runner|
@@ -71,9 +84,15 @@ module Orchestrator
       result = checked.merge(made)
       return [ nil, result ] unless made["created"]
 
-      workspace, registration = WorkspaceRegistration.register(
-        path: made.fetch("repository_path"), name: checked.fetch("name"), default_base_branch: made["default_base_branch"], runner:
-      )
+      workspace, registration =
+        if add_to
+          WorkspaceRegistration.add_repository(add_to, path: made.fetch("repository_path"), name: checked.fetch("name"),
+            default_base_branch: made["default_base_branch"], runner:)
+        else
+          WorkspaceRegistration.register(
+            path: made.fetch("repository_path"), name: checked.fetch("name"), default_base_branch: made["default_base_branch"], runner:
+          )
+        end
       return [ workspace, result.merge("origin_url" => registration.fetch("origin_url") || made["origin_url"]) ] if workspace
 
       [ nil, result.merge("registration_problems" => registration.fetch("problems")) ]
