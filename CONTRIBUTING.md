@@ -98,7 +98,7 @@ It is a Rails 8 app organised around `Workspace` as the top-level boundary: runs
 bin/verify
 ```
 
-`bin/verify` is the one command that must pass before a change is merged (about a minute). `bin/verify --prod-copy` does the same, but has `bin/preflight` migrate a read-only copy of the main checkout's `storage/production.sqlite3` rather than a scratch database. It runs:
+`bin/verify` is the one command that must pass before a change is merged (about 8 minutes, most of it rspec); CI and Factory's Lab workflow (`factory.yml`'s `tests`) run it on every change, in a fresh clone with no `bin/setup` needed. While working, run the specs that cover your change (`bundle exec rspec spec/path`), `bin/rubocop` on the files you changed and `git diff --check`, and run `bin/verify` yourself when the change touches what only it covers: `bin/preflight`, `bin/sandbox`, a migration, `bin/production`/`bin/service`, `config/queue.yml` or `config/recurring.yml`. `bin/verify --prod-copy` does the same, but has `bin/preflight` migrate a read-only copy of the main checkout's `storage/production.sqlite3` rather than a scratch database. It runs:
 
 | Step | What it checks |
 | --- | --- |
