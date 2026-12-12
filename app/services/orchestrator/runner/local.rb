@@ -189,9 +189,10 @@ module Orchestrator
       # Whether `path` is a repository runs can start from, and its default
       # branch. Looks only; changes nothing. Returns { "repository_path",
       # "default_base_branch", "origin_url", "problems" => [{ "code",
-      # "message" }] }, problems empty when it is fine.
-      def check_repository(path:, default_base_branch: nil)
-        Repositories.check(path, default_base_branch:)
+      # "message" }] }, problems empty when it is fine, and "same_directory":
+      # those of `known_paths` that are the same directory, symlinks resolved.
+      def check_repository(path:, default_base_branch: nil, known_paths: [])
+        Repositories.check(path, default_base_branch:, known_paths:)
       end
 
       # A checkout of the workspace's origin at `path`: the one already there

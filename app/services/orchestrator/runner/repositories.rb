@@ -209,7 +209,14 @@ module Orchestrator
       # branch is `default_base_branch` when given, else the repository's own
       # default -- origin's HEAD, then init.defaultBranch, then main or master
       # -- and never just whatever happens to be checked out.
-      def check(path, default_base_branch: nil)
+      #
+      # The repository_path is git's own, symlinks resolved, so the same
+      # checkout comes back as the same path however it was named. With
+      # `known_paths` (paths recorded earlier, spelt however they were) it
+      # also returns "same_directory": those of them that are this
+      # repository's directory, symlinks resolved, so a caller with no
+      # filesystem of its own can tell a checkout it already has.
+      def check(path, default_base_branch: nil, known_paths: [])
         raw = path.to_s.strip
         return result(raw, nil, nil, [ problem("path_blank", "path is required.") ]) if raw.empty?
         unless raw.start_with?("/", "~")
@@ -231,6 +238,7 @@ module Orchestrator
         problems = [ branch_problem(repository, branch, explicit: default_base_branch.present?), origin_problem(repository) ].compact
         origin = Worktrees.origin_url(repository) if Worktrees.git_success?(repository, "remote", "get-url", "origin")
         result(repository.to_s, branch, origin.presence, problems)
+          .merge("same_directory" => same_directory(repository, known_paths))
       rescue Sandbox::Violation => error
         result(raw, nil, nil, [ problem("outside_sandbox", error.message) ])
       rescue Worktrees::Error => error
@@ -340,6 +348,17 @@ module Orchestrator
       def git_output(repository, *args)
         output, _error, status = Open3.capture3("git", "-C", repository.to_s, *args)
         status.success? ? output.strip.presence : nil
+      end
+
+      # Which of `paths` name `repository`'s directory once symlinks are
+      # resolved; a path that does not exist names nothing.
+      def same_directory(repository, paths)
+        real = repository.realpath
+        Array(paths).map(&:to_s).uniq.select do |known|
+          known.start_with?("/") && Pathname(known).realpath == real
+        rescue SystemCallError
+          false
+        end
       end
 
       def result(repository_path, default_base_branch, origin_url, problems)

@@ -25,7 +25,7 @@ module Orchestrator
     def check(path:, name: nil, default_base_branch: nil, workspace: nil, runner: nil)
       runner ||= RegisteredRunner.local
       result = begin
-        Runner.for(runner).check_repository(path:, default_base_branch: default_base_branch.presence)
+        Runner.for(runner).check_repository(path:, default_base_branch: default_base_branch.presence, known_paths: known_paths(runner))
       rescue Runner::Error => error
         { "repository_path" => path.to_s, "default_base_branch" => default_base_branch, "origin_url" => nil,
           "problems" => [ { "code" => "runner_error", "message" => "Could not check #{path} on #{runner.name}: #{error.message}" } ] }
@@ -35,7 +35,8 @@ module Orchestrator
       result.merge(
         "name" => name,
         "runner" => runner.name,
-        "problems" => conflicts(name:, repository_path: result.fetch("repository_path"), workspace:, runner:) + result.fetch("problems")
+        "problems" => conflicts(name:, repository_path: result.fetch("repository_path"), workspace:, runner:,
+          same: result.fetch("same_directory", [])) + result.fetch("problems")
       )
     end
 
@@ -74,10 +75,11 @@ module Orchestrator
         problems += [ { "code" => "repository_name_taken",
                         "message" => "Workspace #{workspace.name.inspect} already has a repository named #{name.inspect}#{" on #{runner.name}" if existing}; pass another name." } ]
       end
-      if (other = extra_checkout_conflict(result.fetch("repository_path"), runner))
+      same = result.fetch("same_directory", [])
+      if (other = extra_checkout_conflict(result.fetch("repository_path"), runner, same:))
         problems += [ { "code" => "repository_taken", "message" => "#{result.fetch('repository_path')} is already #{other}." } ]
       end
-      if workspace.checkout_path(runner).present? && same_path?(workspace.checkout_path(runner), result.fetch("repository_path"))
+      if workspace.checkout_path(runner).present? && same_path?(workspace.checkout_path(runner), result.fetch("repository_path"), same:)
         problems += [ { "code" => "repository_taken", "message" => "#{result.fetch('repository_path')} is already the workspace's primary repository." } ]
       end
       result = result.merge("name" => name, "problems" => problems)
@@ -113,12 +115,13 @@ module Orchestrator
     end
 
     # Which workspace's extra repository already has its checkout on
-    # `runner` at `path`, described, or nil.
-    def extra_checkout_conflict(path, runner)
+    # `runner` at `path` (or at one of `same`, the paths the runner found to
+    # be the same directory), described, or nil.
+    def extra_checkout_conflict(path, runner, same: [])
       Workspace.find_each do |workspace|
         workspace.extra_repositories.each do |repository|
           taken = repository.dig("checkouts", runner.id.to_s)
-          return "repository #{repository['name'].inspect} of workspace #{workspace.name.inspect}" if taken && same_path?(taken, path)
+          return "repository #{repository['name'].inspect} of workspace #{workspace.name.inspect}" if taken && same_path?(taken, path, same:)
         end
       end
       nil
@@ -132,8 +135,8 @@ module Orchestrator
     end
 
     # Another workspace has the name, or already has its checkout on
-    # `runner` (nil: the local one) at that path.
-    def conflicts(name:, repository_path:, workspace:, runner: nil)
+    # `runner` (nil: the local one) at that path, or at one of `same`.
+    def conflicts(name:, repository_path:, workspace:, runner: nil, same: [])
       runner ||= RegisteredRunner.local
       others = Workspace.all
       others = others.where.not(id: workspace.id) if workspace&.persisted?
@@ -149,7 +152,7 @@ module Orchestrator
 
       if repository_path.to_s.start_with?("/")
         taken = ::WorkspaceCheckout.where(runner:, workspace: others).includes(:workspace)
-          .find { |checkout| same_path?(checkout.repository_path, repository_path) }
+          .find { |checkout| same_path?(checkout.repository_path, repository_path, same:) }
       end
       if taken
         on = runner.local? ? "" : " on #{runner.name}"
@@ -159,8 +162,22 @@ module Orchestrator
       problems
     end
 
-    def same_path?(one, other)
-      Pathname(one.to_s).expand_path.cleanpath == Pathname(other.to_s).expand_path.cleanpath
+    # Every checkout path recorded on `runner`, the primary's and the added
+    # repositories', spelt as recorded: the runner's check_repository says
+    # which of them are the checked repository's directory once symlinks
+    # are resolved, which the orchestrator cannot tell by itself.
+    def known_paths(runner)
+      added = Workspace.all.flat_map do |workspace|
+        workspace.extra_repositories.filter_map { |repository| repository.dig("checkouts", runner.id.to_s) }
+      end
+      (::WorkspaceCheckout.where(runner:).pluck(:repository_path) + added).compact.uniq
+    end
+
+    # The same path as spelt, or `stored` is one the runner found to be the
+    # same directory (`same`, check_repository's "same_directory").
+    def same_path?(stored, path, same: [])
+      Array(same).include?(stored.to_s) ||
+        Pathname(stored.to_s).expand_path.cleanpath == Pathname(path.to_s).expand_path.cleanpath
     end
   end
 end

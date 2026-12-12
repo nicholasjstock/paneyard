@@ -20,7 +20,7 @@ RSpec.describe "a workspace with several repositories", type: :request do
     added = mcp_call("/mcp/admin", "update_workspace", workspace: workspace.name, addRepository: { path: lib_path })
     expect(added["repositories"].map { |repository| repository.slice("name", "primary", "repositoryPath") }).to eq([
       { "name" => "app", "primary" => true, "repositoryPath" => workspace.repository_path },
-      { "name" => "lib", "primary" => false, "repositoryPath" => lib_path }
+      { "name" => "lib", "primary" => false, "repositoryPath" => File.realpath(lib_path) }
     ])
   end
 

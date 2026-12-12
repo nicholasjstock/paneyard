@@ -112,7 +112,7 @@ RSpec.describe McpTools::RegisterWorkspaceTool do
     response = call(repository, runner: "mac")
 
     expect(response.error?).to be(false), response.structured_content.to_s
-    expect(on_mac).to have_received(:check_repository).with(path: repository, default_base_branch: nil)
+    expect(on_mac).to have_received(:check_repository).with(path: repository, default_base_branch: nil, known_paths: [])
     expect(response.structured_content).to include(name: "over-there", repositoryPath: nil,
       originUrl: "https://example.test/over-there.git", defaultBaseBranch: "main")
     workspace = Workspace.find_by!(name: "over-there")
