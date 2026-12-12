@@ -190,6 +190,29 @@ RSpec.describe "a workspace with several repositories", type: :request do
     expect(removed["repositories"].map { |repository| repository["name"] }).to eq([ "app" ])
   end
 
+  it "keeps every worktree on close while one holds work, and reopens the job on them", :fake_herdr do
+    run = queue("Leave work in lib [fake-agent: manual]")
+    root = run.job_root
+    File.write(File.join(root, "lib", "draft.rb"), "half done\n")
+    report(run, "done", "Draft in lib")
+
+    closed = Orchestrator::SessionClose.call(run)
+    expect(closed[:worktree]).to eq("kept")
+    expect(run.reload).to be_kept_worktree
+    expect(fake_herdr.workspace_ids).to be_empty
+    # The janitor's sweep leaves the unsaved one, and removes the clean one.
+    Orchestrator::WorktreeJanitor.sweep(workspace)
+    expect(File.exist?(File.join(root, "lib", "draft.rb"))).to be(true)
+    expect(File.exist?(File.join(root, "app"))).to be(false)
+
+    perform_enqueued_jobs(only: [ RunDispatchJob, StartRunSessionJob ]) { Orchestrator::SessionReopen.call(run) }
+    expect(run.reload.live_session).to be_present
+    expect(run.job_root).to eq(root)
+    expect(File.read(File.join(root, "lib", "draft.rb"))).to eq("half done\n")
+    expect(git(File.join(root, "app"), "rev-parse", "--abbrev-ref", "HEAD")).to eq(run.branch_name)
+    expect(fake_herdr.requests_for("workspace.create").last).to include("cwd" => root)
+  end
+
   describe "a command session" do
     before { allow(Orchestrator::Runner::ShellEnvironment).to receive(:for) { |env| env } }
 
