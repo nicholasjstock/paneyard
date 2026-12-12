@@ -74,6 +74,7 @@ class Run < ApplicationRecord
   # queue_run's `after` (Orchestrator::RunDependencies): run_ids whose work
   # must be merged into this run's base branch before it first launches.
   validate :dependency_run_ids_are_a_list
+  validate :repositories_are_a_list
 
   before_validation :default_base_branch, on: :create
   before_validation :default_runner, on: :create
@@ -208,8 +209,16 @@ class Run < ApplicationRecord
   # worktree of the repository, ruling out both.
   def kept_worktree?
     repository = workspace.checkout_path(runner)
-    managed_worktree? && target_root.present? && repository.present? && session_over? &&
-      Orchestrator::Runner.for(self).worktree_registered?(repository_path: repository, path: target_root)
+    return false unless managed_worktree? && target_root.present? && repository.present? && session_over?
+
+    runner = Orchestrator::Runner.for(self)
+    return true if runner.worktree_registered?(repository_path: repository, path: target_root)
+
+    # A multi-repository job's others are its work too.
+    extra_worktrees.any? do |worktree|
+      worktree["repository_path"].present? && worktree["path"].present? &&
+        runner.worktree_registered?(repository_path: worktree["repository_path"], path: worktree["path"])
+    end
   end
 
   # The workspace's repository checkout on this run's runner. Raises when
@@ -217,6 +226,56 @@ class Run < ApplicationRecord
   # launch (Orchestrator::WorkspaceCheckout.ensure!, from GitWorktree.provision!).
   def repository_path
     workspace.repository_path_for(runner)
+  end
+
+  # --- repositories (docs/multi-repository.md) ------------------------------
+  #
+  # A job queued in a workspace with several repositories has a worktree of
+  # each, side by side in one job directory: the primary one's is
+  # target_root, <job directory>/<its name>, on branch_name from base_branch
+  # as for any run; the others are `repositories`, each { "name",
+  # "base_branch", "branch", "base_sha" }, at <job directory>/<name>. A
+  # one-repository job has none, and its worktree is where it always was.
+
+  def multi_repository?
+    repositories.present?
+  end
+
+  # The directory its session starts in: the job directory, or the one
+  # worktree.
+  def job_root
+    multi_repository? && branch_name.present? ? File.dirname(target_root.to_s) : target_root
+  end
+
+  def primary_repository_name
+    multi_repository? && branch_name.present? ? File.basename(target_root.to_s) : workspace.primary_repository_name
+  end
+
+  def repository_names
+    [ primary_repository_name, *repositories.map { |repository| repository["name"] } ]
+  end
+
+  # Every worktree it has or will have, primary first: { "name", "primary",
+  # "repository_path" (its checkout on the run's runner, nil when it has
+  # none yet), "path" (nil before launch), "branch", "base_branch",
+  # "base_sha" }.
+  def worktrees
+    primary = {
+      "name" => primary_repository_name, "primary" => true, "repository_path" => source_root.presence || workspace.checkout_path(runner),
+      "path" => (target_root if managed_worktree? && branch_name.present?), "branch" => branch_name,
+      "base_branch" => base_branch, "base_sha" => base_sha
+    }
+    [ primary ] + repositories.map do |repository|
+      name = repository.fetch("name")
+      { "name" => name, "primary" => false, "repository_path" => workspace.repository_checkout_path(name, runner),
+        "path" => (File.join(job_root, name) if primary["path"]), "branch" => repository["branch"],
+        "base_branch" => repository.fetch("base_branch"), "base_sha" => repository["base_sha"] }
+    end
+  end
+
+  # The other repositories' worktrees.
+  def extra_worktrees
+    worktrees.drop(1)
   end
 
   def to_param
@@ -241,6 +300,14 @@ class Run < ApplicationRecord
     unless dependency_run_ids.is_a?(Array) && dependency_run_ids.all? { |id| id.is_a?(String) && id.present? }
       errors.add(:dependency_run_ids, "must be a list of run ids")
     end
+  end
+
+  def repositories_are_a_list
+    valid = repositories.is_a?(Array) && repositories.all? do |repository|
+      repository.is_a?(Hash) && repository["name"].to_s.match?(Workspace::REPOSITORY_NAME) &&
+        repository["base_branch"].to_s.match?(Orchestrator::GitRef::BRANCH_FORMAT)
+    end
+    errors.add(:repositories, "must be a list of { name, base_branch }") unless valid
   end
 
   def launch_artifacts_are_safe

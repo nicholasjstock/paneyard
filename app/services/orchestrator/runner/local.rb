@@ -94,6 +94,35 @@ module Orchestrator
         qualify(herdr_session, result).merge("herdr_session" => herdr_session)
       end
 
+      # A multi-repository job's worktrees (Runner::Jobs): one directory with a
+      # worktree of each of `repositories` ([{ "name", "repository_path",
+      # "branch", "base_branch", "expected_base_sha"? }], primary first) at
+      # <directory>/<name>, and the session's workspace opened on the
+      # directory -- in the operator's herdr, the named `herdr_session`, or,
+      # for `backend` "process", none. Returns provision_worktree's keys for
+      # the primary repository, plus "job_root" and "repositories" (each
+      # repository's "name", "repository_path", "target_root", "branch",
+      # "base_sha", "reused").
+      def provision_job(repositories:, label:, current_job_root: nil, herdr_session: nil, backend: nil)
+        job = Jobs.provision!(repositories:, current_job_root:)
+        root = job.fetch("job_root")
+        ids =
+          if backend == "process"
+            id = Process.qualify("#{label.to_s.gsub(/[^A-Za-z0-9._-]/, '-').first(60)}-#{SecureRandom.hex(3)}")
+            { "workspace_id" => id, "tab_id" => id, "pane_id" => id }
+          elsif herdr_session.present?
+            HerdrSessions.ensure!(herdr_session, log_dir: File.join(runtime_root, "herdr-sessions", herdr_session))
+            pane = HerdrSessions.within(herdr_session) { Herdr.workspace_create(cwd: root, label:, focus: false) }.fetch("root_pane")
+            qualify(herdr_session, pane.slice("workspace_id", "tab_id", "pane_id")).merge("herdr_session" => herdr_session)
+          else
+            herdr { Herdr.workspace_create(cwd: root, label:, focus: false) }.fetch("root_pane").slice("workspace_id", "tab_id", "pane_id")
+          end
+        primary = job.fetch("repositories").first
+        primary.slice("repository_path", "target_root", "branch", "base_sha", "reused").merge(ids).merge(job)
+      rescue Herdr::Error => error
+        raise Error, "herdr could not open the job's workspace: #{error.message}"
+      end
+
       # nil when a run can start from `branch`, else { "code", "message" }.
       def base_branch_problem(repository_path:, branch:)
         Worktrees.base_branch_problem(repository_path, branch)
@@ -496,8 +525,14 @@ module Orchestrator
       # by herdr as provision_worktree's is. `replaceable` is worktrees the run
       # left here, with the fingerprints they left with. See
       # RunTransfer.import.
-      def import_run(repository_path:, branch:, base_branch:, label:, head:, bundle: nil, worktree: nil, replaceable: [])
-        RunTransfer.import(repository_path:, branch:, base_branch:, label:, head:, bundle:, worktree:, replaceable:)
+      #
+      # `job` ({ "root_repository", "name" }) puts it in a multi-repository
+      # job's directory instead (Runner::Jobs), beside the primary repository
+      # `root_repository`, as <directory>/<name>, with no workspace opened.
+      def import_run(repository_path:, branch:, base_branch:, label:, head:, bundle: nil, worktree: nil, replaceable: [], job: nil)
+        options = { repository_path:, branch:, base_branch:, label:, head:, bundle:, worktree:, replaceable: }
+        options[:job] = job if job
+        RunTransfer.import(**options)
       end
 
       # export_run's transcripts, put where this machine's CLI looks for the

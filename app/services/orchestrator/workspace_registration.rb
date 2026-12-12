@@ -54,6 +54,76 @@ module Orchestrator
       [ workspace, result ]
     end
 
+    # Adds the checkout at `path` (on `runner`, nil: the local one) to an
+    # existing workspace as another of its repositories
+    # (docs/multi-repository.md), checked as register checks a new one: a git
+    # checkout with a local default branch and an origin, not already another
+    # workspace's, under a name (default: its directory's) no other
+    # repository of the workspace has. Naming a repository the workspace
+    # already has records `runner`'s checkout of it instead. Returns
+    # [workspace or nil, check result].
+    def add_repository(workspace, path:, name: nil, default_base_branch: nil, runner: nil)
+      runner ||= RegisteredRunner.local
+      result = check(path:, name: workspace.name, default_base_branch:, workspace:, runner:)
+      name = name.to_s.strip.presence || Workspace.repository_name_from(result.fetch("repository_path"))
+      existing = workspace.extra_repository(name)
+      problems = result.fetch("problems")
+      if !name.match?(Workspace::REPOSITORY_NAME)
+        problems += [ { "code" => "repository_name_invalid", "message" => "#{name.inspect} is not a repository name (letters, digits, . _ -)." } ]
+      elsif name == workspace.primary_repository_name || (existing && existing.dig("checkouts", runner.id.to_s))
+        problems += [ { "code" => "repository_name_taken",
+                        "message" => "Workspace #{workspace.name.inspect} already has a repository named #{name.inspect}#{" on #{runner.name}" if existing}; pass another name." } ]
+      end
+      if (other = extra_checkout_conflict(result.fetch("repository_path"), runner))
+        problems += [ { "code" => "repository_taken", "message" => "#{result.fetch('repository_path')} is already #{other}." } ]
+      end
+      if workspace.checkout_path(runner).present? && same_path?(workspace.checkout_path(runner), result.fetch("repository_path"))
+        problems += [ { "code" => "repository_taken", "message" => "#{result.fetch('repository_path')} is already the workspace's primary repository." } ]
+      end
+      result = result.merge("name" => name, "problems" => problems)
+      return [ nil, result ] if problems.any?
+
+      if existing
+        workspace.record_extra_checkout(name, runner, result.fetch("repository_path"))
+      else
+        workspace.add_extra_repository(name:, default_base_branch: result.fetch("default_base_branch"),
+          origin_url: result["origin_url"], runner:, path: result.fetch("repository_path"))
+      end
+      workspace.save!
+      [ workspace, result ]
+    end
+
+    # Takes repository `name` out of the workspace, which only ever forgets
+    # it: nothing on disk changes. Refused for the primary repository, and
+    # while a queued or running job uses it. Raises ArgumentError.
+    def remove_repository(workspace, name)
+      if name.to_s == workspace.primary_repository_name
+        raise ArgumentError, "#{name.inspect} is workspace #{workspace.name.inspect}'s primary repository, which cannot be removed"
+      end
+      raise ArgumentError, "Workspace #{workspace.name.inspect} has no repository #{name.inspect}" unless workspace.extra_repository(name)
+
+      users = workspace.runs_using_repository(name.to_s)
+      if users.any?
+        raise ArgumentError, "Repository #{name.inspect} is used by #{users.map(&:run_id).join(', ')}, still queued or running; " \
+          "remove it once they have ended"
+      end
+
+      workspace.update!(extra_repositories: workspace.extra_repositories.reject { |repository| repository["name"] == name.to_s })
+      workspace
+    end
+
+    # Which workspace's extra repository already has its checkout on
+    # `runner` at `path`, described, or nil.
+    def extra_checkout_conflict(path, runner)
+      Workspace.find_each do |workspace|
+        workspace.extra_repositories.each do |repository|
+          taken = repository.dig("checkouts", runner.id.to_s)
+          return "repository #{repository['name'].inspect} of workspace #{workspace.name.inspect}" if taken && same_path?(taken, path)
+        end
+      end
+      nil
+    end
+
     # The repository directory's name, made unique.
     def default_name(repository_path, workspace)
       base = File.basename(repository_path.to_s).gsub(/[^A-Za-z0-9._-]+/, "-").presence || "workspace"

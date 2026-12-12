@@ -79,17 +79,27 @@ module PaneyardSandbox
     # root too, where its local runner may clone from). Returns the clone.
     def seed_remote_only_repository!(name)
       base = File.join(remote_root, "only", name)
-      origin = File.join(base, "origin.git")
-      checkout = File.join(base, "checkout")
+      seed_repository!(File.join(base, "origin.git"), File.join(base, "checkout"), "Only on the other machine.\n")
+    end
+
+    # A repository of this machine's beside the scratch one, with a bare
+    # origin, for a second repository of a workspace (bin/sandbox verify's
+    # two-repository job). Returns the clone.
+    def seed_local_repository!(name)
+      base = File.join(root, "more-repos")
+      seed_repository!(File.join(base, "#{name}.git"), File.join(base, name), "#{name}\n")
+    end
+
+    def seed_repository!(origin, checkout, readme)
       return checkout if File.directory?(File.join(checkout, ".git"))
 
-      FileUtils.mkdir_p(base)
+      FileUtils.mkdir_p(File.dirname(origin))
       git = ->(*args) { system("git", *args, out: File::NULL, err: File::NULL, exception: true) }
       git.call("init", "-q", "--bare", "-b", "main", origin)
       git.call("clone", "-q", origin, checkout)
       git.call("-C", checkout, "config", "user.email", "sandbox@example.test")
       git.call("-C", checkout, "config", "user.name", "Paneyard Sandbox")
-      File.write(File.join(checkout, "README.md"), "Only on the other machine.\n")
+      File.write(File.join(checkout, "README.md"), readme)
       git.call("-C", checkout, "add", "README.md")
       git.call("-C", checkout, "commit", "-q", "-m", "Initial commit")
       git.call("-C", checkout, "push", "-q", "-u", "origin", "main")

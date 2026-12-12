@@ -87,6 +87,8 @@ module Orchestrator
     end
 
     def header_section(run)
+      return job_header_section(run) if run.multi_repository?
+
       base = run.base_sha.present? ? " (from `#{run.base_branch}` at #{run.base_sha.first(12)})" : " (from `#{run.base_branch}`)"
 
       <<~SECTION
@@ -94,6 +96,33 @@ module Orchestrator
 
         Worktree `#{run.target_root}`, branch `#{run.branch_name}`#{base}. It is yours alone. Follow the repo's own
         AGENTS.md / CLAUDE.md.
+      SECTION
+    end
+
+    # A multi-repository job (docs/multi-repository.md): the job directory,
+    # each repository's worktree in it with its own base and checkout, and
+    # how the rules below apply to several.
+    def job_header_section(run)
+      lines = run.worktrees.map do |worktree|
+        base = worktree["base_sha"].present? ? " at #{worktree['base_sha'].first(12)}" : ""
+        "- `#{worktree['name']}`#{' (primary)' if worktree['primary']}: worktree `#{worktree['path']}`, from " \
+          "`#{worktree['base_branch']}`#{base}; the operator's checkout is `#{worktree['repository_path']}`."
+      end
+      finish = run.local_handoff? ? " `job_finished` records a candidate commit for each repository with commits on `#{run.branch_name}` and none for one you left untouched, and refuses while any of them has uncommitted changes." : ""
+
+      <<~SECTION
+        # Run #{run.run_id}
+
+        Job directory `#{run.job_root}`, which you start in: a worktree of each of this workspace's repositories,
+        all on branch `#{run.branch_name}`, each from its own base branch:
+
+        #{lines.join("\n")}
+
+        They are yours alone. Each is its own repository: run git inside the one you mean (`git -C <name> ...`),
+        commit in each one you change, and leave the others untouched. Follow each repo's own AGENTS.md / CLAUDE.md.
+        Everything below about this run's branch, its base branch and the operator's checkout holds for each
+        repository in turn, with that repository's own base branch and checkout (merging means merging each changed
+        repository's `#{run.branch_name}` into its own base).#{finish}
       SECTION
     end
 

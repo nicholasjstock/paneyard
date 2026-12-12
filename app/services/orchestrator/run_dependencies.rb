@@ -97,6 +97,7 @@ module Orchestrator
     # dependency's own runner, where its branch is, is asked instead.
     def merged?(dependency, run)
       return false if dependency.branch_name.blank? || dependency.base_sha.blank?
+      return merged_repositories?(dependency, run) if dependency.multi_repository?
 
       subject = run.workspace.checkout_for(run.runner) ? run : dependency
       Runner.for(subject).branch_merged?(
@@ -105,6 +106,37 @@ module Orchestrator
       )
     rescue Runner::Error
       false
+    end
+
+    # A multi-repository dependency (docs/multi-repository.md): merged when
+    # every repository it changed -- whose branch has commits beyond the one
+    # it started from -- has them in that repository's base branch (the
+    # dependent's base there, else the dependency's own), and it changed at
+    # least one. A repository it left untouched has nothing to wait for.
+    def merged_repositories?(dependency, run)
+      bases = run.worktrees.to_h { |worktree| [ worktree.fetch("name"), worktree.fetch("base_branch") ] }
+      changed = dependency.worktrees.select do |worktree|
+        next false if worktree["branch"].blank? || worktree["base_sha"].blank?
+
+        subject, path = reading_point(worktree.fetch("name"), run, dependency)
+        # Its own tip is in itself, so this is "has commits beyond base_sha".
+        path && Runner.for(subject).branch_merged?(repository_path: path, branch: worktree.fetch("branch"),
+          base_branch: worktree.fetch("branch"), since: worktree.fetch("base_sha"))
+      end
+      changed.any? && changed.all? do |worktree|
+        subject, path = reading_point(worktree.fetch("name"), run, dependency)
+        Runner.for(subject).branch_merged?(repository_path: path, branch: worktree.fetch("branch"),
+          base_branch: bases[worktree.fetch("name")] || worktree.fetch("base_branch"), since: worktree.fetch("base_sha"))
+      end
+    end
+
+    # Where to read repository `name`: the dependent's runner's checkout, else
+    # the dependency's, where its branch is. [run, path] or [run, nil].
+    def reading_point(name, run, dependency)
+      path = run.workspace.repository_checkout_path(name, run.runner)
+      return [ run, path ] if path
+
+      [ dependency, name == dependency.primary_repository_name ? WorktreeJanitor.repository_for(dependency) : run.workspace.repository_checkout_path(name, dependency.runner) ]
     end
 
     def waits_on?(dependency, run_id, seen = Set.new)
@@ -120,6 +152,6 @@ module Orchestrator
       rows.map { |row| row[:status] == "missing" ? "#{row[:run_id]} no longer exists" : "#{row[:run_id]} #{row[:status]}" }
         .to_sentence
     end
-    private_class_method :merged?, :waits_on?, :describe
+    private_class_method :merged?, :merged_repositories?, :reading_point, :waits_on?, :describe
   end
 end

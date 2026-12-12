@@ -29,6 +29,8 @@ module Orchestrator
       options[:expected_base_sha] = run.expected_base_sha if run.expected_base_sha.present?
       options[:herdr_session] = session.herdr_session if session.herdr_session.present?
       options[:backend] = run.backend if run.process_backend?
+      return provision_job!(run, session:, name:, repository_path:, options:) if run.multi_repository?
+
       result = Runner.for(run).provision_worktree(**options)
 
       session.update!(
@@ -43,6 +45,42 @@ module Orchestrator
       run.update!(
         worktree_name: name, source_root: result.fetch("repository_path"), branch_name: result.fetch("branch"),
         base_sha: result.fetch("base_sha") || run.base_sha, target_root: result.fetch("target_root")
+      )
+      run
+    end
+
+    # A multi-repository job (Run#worktrees): every repository checked out on
+    # the runner first (cloned there if need be), then one job directory
+    # with a worktree of each on the same branch name, each from its own
+    # base (Runner#provision_job). The primary's is recorded as any run's;
+    # the others' branches and base commits in runs.repositories.
+    def provision_job!(run, session:, name:, repository_path:, options:)
+      branch = options.fetch(:branch)
+      extras = run.repositories.map do |repository|
+        path = WorkspaceCheckout.ensure_repository!(run.workspace, run.runner, repository.fetch("name"))
+        { "name" => repository.fetch("name"), "repository_path" => path, "branch" => repository["branch"].presence || branch,
+          "base_branch" => repository.fetch("base_branch"), "expected_base_sha" => repository["expected_base_sha"] }.compact
+      end
+      primary = { "name" => run.primary_repository_name, "repository_path" => repository_path, "branch" => branch,
+                  "base_branch" => run.base_branch, "expected_base_sha" => run.expected_base_sha.presence }.compact
+      result = Runner.for(run).provision_job(
+        repositories: [ primary, *extras ], label: options.fetch(:label),
+        current_job_root: (File.dirname(options[:current_target_root]) if options[:current_target_root].present?),
+        **options.slice(:herdr_session, :backend)
+      )
+
+      session.update!(
+        herdr_workspace_id: result.fetch("workspace_id"), herdr_tab_id: result.fetch("tab_id"),
+        herdr_pane_id: result.fetch("pane_id")
+      )
+      made = result.fetch("repositories").index_by { |repository| repository.fetch("name") }
+      run.update!(
+        worktree_name: name, source_root: result.fetch("repository_path"), branch_name: result.fetch("branch"),
+        base_sha: result.fetch("base_sha") || run.base_sha, target_root: result.fetch("target_root"),
+        repositories: run.repositories.map do |repository|
+          provisioned = made.fetch(repository.fetch("name"))
+          repository.merge("branch" => provisioned.fetch("branch"), "base_sha" => provisioned["base_sha"] || repository["base_sha"])
+        end
       )
       run
     end

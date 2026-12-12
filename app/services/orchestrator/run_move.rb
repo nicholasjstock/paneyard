@@ -78,19 +78,27 @@ module Orchestrator
       # Close session already removed a clean, saved worktree: nothing is left
       # behind (found live, where it was recorded as kept).
       source_root = nil if closed&.fetch(:worktree, nil) == "removed"
+      extras = run.extra_worktrees
       exported = source.export_run(run_id: run.run_id, repository_path: source_repository, branch: run.branch_name,
         path: source_root, exclude: have)
-      imported = target.import_run(
+      options = {
         repository_path: destination_repository, branch: run.branch_name, base_branch: run.base_branch,
         label: run.worktree_name.presence || run.run_id, head: exported.fetch("head"),
         bundle: exported["bundle"], worktree: exported["worktree"], replaceable: replaceable(run, destination)
-      )
+      }
+      # A multi-repository job's worktrees go in its job directory there.
+      options[:job] = { "root_repository" => destination_repository, "name" => run.primary_repository_name } if run.multi_repository?
+      imported = target.import_run(**options)
       # The reopened session opens it again; until then it is a closed run's.
-      target.close_workspace(imported.fetch("workspace_id"))
+      target.close_workspace(imported.fetch("workspace_id")) if imported["workspace_id"]
+      repositories = extras.map do |worktree|
+        transfer_repository(run, worktree, source:, target:, destination:, destination_repository:, closed:)
+      end
       transcripts = restore_transcripts(run, target, imported, source_root, exported)
 
-      move = record!(run, source_record:, destination:, source_repository:, source_root:, imported:,
-        transferred: transferred(exported, imported, transcripts))
+      moved = transferred(exported, imported, transcripts)
+      moved["repositories"] = repositories if repositories.any?
+      move = record!(run, source_record:, destination:, source_repository:, source_root:, imported:, transferred: moved)
       reopened, reopen_error = reopen(run)
       release_source!(move, source, run)
       {
@@ -98,6 +106,30 @@ module Orchestrator
         source_worktree: move.source_worktree, source_worktree_error: move.source_worktree_error,
         transferred: move.transferred, reopened:, reopen_error:, move:
       }
+    end
+
+    # One of a multi-repository job's other repositories, as the primary's:
+    # its branch and uncommitted state exported from the source, imported
+    # into the job directory on the destination. Returns what the move
+    # record keeps of it, including the worktree left behind.
+    def transfer_repository(run, worktree, source:, target:, destination:, destination_repository:, closed:)
+      name = worktree.fetch("name")
+      repository = WorkspaceCheckout.ensure_repository!(run.workspace, destination, name)
+      have = target.known_commits(repository_path: repository, commits: [ worktree["base_sha"] ].compact).fetch("have")
+      path = worktree["path"] unless closed&.fetch(:worktree, nil) == "removed"
+      path = nil if path && !source.worktree_registered?(repository_path: worktree.fetch("repository_path"), path:)
+      exported = source.export_run(run_id: run.run_id, repository_path: worktree.fetch("repository_path"), branch: worktree.fetch("branch"),
+        path:, exclude: have)
+      imported = target.import_run(
+        repository_path: repository, branch: worktree.fetch("branch"), base_branch: worktree.fetch("base_branch"),
+        label: run.worktree_name.presence || run.run_id, head: exported.fetch("head"), bundle: exported["bundle"],
+        worktree: exported["worktree"], job: { "root_repository" => destination_repository, "name" => name }
+      )
+      { "name" => name, "head" => exported.fetch("head"), "source_repository_path" => worktree.fetch("repository_path"),
+        "source_target_root" => path, "source_worktree" => path ? "kept" : "none", "target_root" => imported.fetch("target_root"),
+        "changed_files" => (exported["worktree"] || {}).fetch("changed", []), "untracked_files" => (exported["worktree"] || {}).fetch("files", []) }
+    rescue Runner::Error => error
+      raise error.class, "#{name}: #{error.message}"
     end
 
     # The runners the run could move to, by name: every other runner with a
@@ -169,7 +201,9 @@ module Orchestrator
     def restore_transcripts(run, target, imported, source_root, exported)
       return { "saved" => [], "placed" => [], "skipped" => [] } if exported.fetch("transcripts", []).empty?
 
-      target.restore_transcripts(run_id: run.run_id, cwd: imported.fetch("target_root"), source_cwd: source_root,
+      # A multi-repository job's session works in its job directory.
+      cwd, source_cwd = [ imported.fetch("target_root"), source_root ].map { |path| path && run.multi_repository? ? File.dirname(path) : path }
+      target.restore_transcripts(run_id: run.run_id, cwd:, source_cwd:,
         transcripts: exported.fetch("transcripts"))
     rescue Runner::Error => error
       # The conversation is the one thing a reopen can do without: it starts
@@ -219,6 +253,7 @@ module Orchestrator
 
     # The worktree left behind, by the same rule as any closed run's.
     def release_source!(move, source, run)
+      release_source_repositories!(move, source)
       return if move.source_target_root.blank?
       # Gone already, removed by hand or by an earlier release: nothing is
       # left for the janitor to keep sweeping.
@@ -231,6 +266,28 @@ module Orchestrator
       move.update!(source_worktree: removed ? "removed" : "kept", source_worktree_error: nil)
     rescue Runner::Error => error
       move.update!(source_worktree: "error", source_worktree_error: error.message)
+    end
+
+    # A multi-repository job's other worktrees left behind, by the same
+    # rule, each one's state kept in the move record's transferred.
+    def release_source_repositories!(move, source)
+      repositories = Array(move.transferred["repositories"])
+      return if repositories.none? { |repository| repository["source_worktree"].in?(%w[kept error]) }
+
+      updated = repositories.map do |repository|
+        next repository unless repository["source_worktree"].in?(%w[kept error]) && repository["source_target_root"].present?
+
+        state = if source.worktree_registered?(repository_path: repository.fetch("source_repository_path"), path: repository.fetch("source_target_root"))
+          source.release_worktree(repository_path: repository.fetch("source_repository_path"), path: repository.fetch("source_target_root"),
+            base_branch: Array(move.run.repositories).find { |item| item["name"] == repository["name"] }&.fetch("base_branch", nil) || move.run.base_branch) ? "removed" : "kept"
+        else
+          "removed"
+        end
+        repository.merge("source_worktree" => state, "source_worktree_error" => nil)
+      rescue Runner::Error => error
+        repository.merge("source_worktree" => "error", "source_worktree_error" => error.message)
+      end
+      move.update!(transferred: move.transferred.merge("repositories" => updated))
     end
 
     # The janitor's part: each worktree a move left behind on `runner`
