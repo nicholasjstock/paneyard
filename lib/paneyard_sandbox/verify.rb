@@ -16,7 +16,7 @@ module PaneyardSandbox
     Scenario = Struct.new(:name, :directive, :run_id, keyword_init: true)
 
     ADMIN_TOOLS = %w[queue_run list_runs get_run list_workspaces close_session cancel_run register_runner register_workspace move_run
-                     take_over_session send_session_message].freeze
+                     take_over_session send_session_message update_workspace].freeze
 
     # remote_runner: the name of a runner-only process the instance started
     # and registered (Instance#register_remote_runner!), to run a session on
@@ -52,6 +52,9 @@ module PaneyardSandbox
       step(pushed.name) { verify_finalization(pushed, pushed: true) }
       step("process backend: no herdr, reports, cost, permission prompt, survives a restart, taken over, closed") do
         verify_process_backend
+      end
+      step("two repositories: one job, a worktree of each in its job directory, reports from there, closed and reclaimed") do
+        verify_two_repositories
       end
       %w[cancel_run close_session].each do |tool|
         step("command session: #{tool} on a running command kills its whole process group") { verify_command_stop(tool) }
@@ -315,6 +318,34 @@ module PaneyardSandbox
       run = wait_for_run_in(scenario, "remote-only") { |detail| detail["status"] == "completed" }
       expect(!File.directory?(run["worktree"]), "clean worktree #{run['worktree']} was not reclaimed")
       expect(File.directory?(File.join(clone, ".git")), "the clone itself was removed")
+    end
+
+    # A workspace of two repositories (docs/multi-repository.md), registered
+    # and extended over /mcp/admin: one job gets a worktree of each in one
+    # job directory, its agent starts and reports from that directory, and
+    # Close session removes both worktrees and the directory.
+    def verify_two_repositories
+      app = @instance.seed_local_repository!("app")
+      lib = @instance.seed_local_repository!("lib")
+      @admin.call_tool("register_workspace", path: app, name: "two-repos")
+      listed = @admin.call_tool("update_workspace", workspace: "two-repos", addRepository: { path: lib })
+      names = Array(listed["repositories"]).map { |repository| repository["name"] }
+      expect(names == %w[app lib], "repositories #{names}")
+
+      queued = @admin.call_tool("queue_run", task: "Sandbox verify (two repositories) [fake-agent: done]", workspace: "two-repos")
+      expect(Array(queued["repositories"]).map { |repository| repository["name"] } == %w[app lib], "queue_run answered #{JSON.generate(queued)[0, 400]}")
+      scenario = Scenario.new(name: "two repositories", directive: "done", run_id: queued.fetch("runId"))
+      run = wait_for_run_in(scenario, "two-repos") { |detail| detail["checkpoints"]&.any? || detail["status"] == "failed" }
+      expect(run["status"] == "awaiting_review", "status #{run['status']}: #{run['launchError']}")
+      worktrees = Array(run["repositories"]).map { |repository| repository["worktree"] }
+      root = File.dirname(worktrees.first.to_s)
+      expect(worktrees.size == 2 && worktrees.all? { |path| File.dirname(path) == root && File.directory?(path) }, "worktrees #{worktrees}")
+      expect(run["checkpoints"].last["summary"].to_s.include?(File.realpath(root)), "reported from #{run['checkpoints'].last['summary']}")
+      @out.puts("    job directory #{root}: #{worktrees.map { |path| File.basename(path) }.join(', ')}")
+
+      @admin.call_tool("close_session", runId: scenario.run_id, workspace: "two-repos")
+      run = wait_for_run_in(scenario, "two-repos") { |detail| detail["status"] == "completed" }
+      expect(worktrees.none? { |path| File.exist?(path) } && !File.exist?(root), "job directory #{root} was not reclaimed")
     end
 
     def wait_for_run_in(scenario, workspace, timeout: @timeout, &)

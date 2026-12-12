@@ -168,7 +168,7 @@ module Orchestrator
         label: run.worktree_name.presence || run.run_id,
         driver: run.launcher_variant,
         model: session.model,
-        cwd: run.target_root,
+        cwd: run.job_root,
         capability_token:,
         resume_session_id:,
         prompt: prompt || RunPrompt.compose(run:, session_driver: run.launcher_variant),
@@ -238,7 +238,7 @@ module Orchestrator
     # conversation -- is worth knowing too. Best effort, like
     # keep_last_screen!.
     def keep_transcripts!(session)
-      cwd = session.run.target_root
+      cwd = session.run.job_root
       return if cwd.blank?
 
       paths = runner_for(session).save_transcripts(

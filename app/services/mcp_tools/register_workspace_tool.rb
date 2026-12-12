@@ -19,23 +19,32 @@ module McpTools
       "local runner), so a repository that is only on another machine registers with that runner; only that " \
       "runner's checkout is recorded, and any other runner clones the repository's origin into its projects " \
       "directory when a job first needs it there. Everything is checked first and nothing is created if anything " \
-      "is wrong; every problem is returned with how to fix it. Nothing on disk is changed by this tool. On success, " \
+      "is wrong; every problem is returned with how to fix it. Nothing on disk is changed by this tool. With addTo (an " \
+      "existing workspace) the checkout becomes another repository of that workspace, so its jobs get a worktree of " \
+      "each repository (update_workspace adds and removes them too). On success, " \
       "returns the workspace as list_workspaces shows it, plus originUrl."
     input_schema(
       properties: {
         path: { type: "string", description: "Absolute path (~ allowed) of the checkout, or a directory in it." },
         name: { type: "string", description: "Unique workspace name, what queue_run and the other tools take as workspace. Defaults to the repository's directory name." },
         defaultBaseBranch: { type: "string", description: "Local branch jobs start from by default. Defaults to the repository's own default branch." },
-        runner: { type: "string", description: "The runner (machine) path is on, from list_runners. Defaults to the local runner." }
+        runner: { type: "string", description: "The runner (machine) path is on, from list_runners. Defaults to the local runner." },
+        addTo: { type: "string", description: "An existing workspace to add this checkout to as another of its repositories, instead of registering a new workspace; name is then the repository's name (default: its directory's). With the name of a repository it already has, records that repository's checkout on runner." }
       },
       required: %w[path]
     )
 
-    def self.call(path:, server_context:, name: nil, defaultBaseBranch: nil, runner: nil)
-      workspace, result = Orchestrator::WorkspaceRegistration.register(
-        path:, name: name.to_s.strip.presence, default_base_branch: defaultBaseBranch.to_s.strip.presence,
-        runner: Orchestrator::RunRunner.named!(runner)
-      )
+    def self.call(path:, server_context:, name: nil, defaultBaseBranch: nil, runner: nil, addTo: nil)
+      options = { path:, name: name.to_s.strip.presence, default_base_branch: defaultBaseBranch.to_s.strip.presence,
+                  runner: Orchestrator::RunRunner.named!(runner) }
+      if addTo.present?
+        target = Workspace.find_by(name: addTo.to_s.strip)
+        return ToolResponse.error("No workspace named #{addTo.inspect}.", code: "workspace_not_found") unless target
+
+        workspace, result = Orchestrator::WorkspaceRegistration.add_repository(target, **options)
+      else
+        workspace, result = Orchestrator::WorkspaceRegistration.register(**options)
+      end
       problems = result.fetch("problems")
       if workspace.nil?
         return ToolResponse.error(

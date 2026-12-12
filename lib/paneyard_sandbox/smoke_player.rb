@@ -16,6 +16,8 @@ module PaneyardSandbox
   #   ["write", path, text]      write a file (and its directory)
   #   ["env", path]              write the agent's own environment to a file
   #   ["commit", message, paths] git add those paths (default -A) and commit
+  #   ["commit_in", dir, message] git add -A and commit in dir (one repository
+  #                              of a multi-repository job's directory)
   #   ["push"]                   git push origin HEAD (what a careless agent does)
   #   ["finish", arguments]      job_finished; if it is refused, report_idle
   #                              blocked with the refusal, as the task asks
@@ -62,6 +64,7 @@ module PaneyardSandbox
       when "write" then write(args[0], "#{args[1]}\n")
       when "env" then write(args[0], ENV.sort.map { |key, value| "#{key}=#{value}\n" }.join)
       when "commit" then git("add", *(args.size > 1 ? [ "--", *args.drop(1) ] : [ "-A" ])) && git("commit", "-q", "-m", args[0])
+      when "commit_in" then git("-C", args[0], "add", "-A") && git("-C", args[0], "commit", "-q", "-m", args[1])
       when "push" then git("push", "-q", "origin", "HEAD")
       when "finish" then finish(call, say, args[0] || {})
       when "report" then say.call(call.call("report_idle", outcome: args[0], summary: "Smoke player: #{args[0]}.").to_json[0, 200])

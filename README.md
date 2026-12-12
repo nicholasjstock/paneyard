@@ -318,6 +318,8 @@ The code and the MCP tools call a job a *run* (`queue_run`, `list_runs`, `runId`
 
 If a session dies without reporting, the orchestrator notices within about 30 seconds and frees the slot. Pull requests are yours to open from a pushed branch; the orchestrator never opens, watches or merges them.
 
+**Several repositories.** A workspace may hold several repositories (`update_workspace`'s `addRepository`, or `register_workspace`'s `addTo`). A job queued there gets one job directory with a worktree of each at `<job directory>/<name>`, each on the job's branch from its own base (`queue_run`'s `baseBranch` may be `{ name: branch }`), and the agent starts in that directory. `job_finished` records a candidate commit for each repository the job changed, and a job queued `after` it waits on each of those. A workspace with one repository works as it always did. [docs/multi-repository.md](./docs/multi-repository.md) has the details.
+
 **Without herdr.** A job can instead run on the **process backend** (`queue_run`'s `backend: process`, or a workspace or instance default through `update_settings`' `defaultBackend`): the agent runs headless (`claude -p` with stream-json, or `codex exec --json`) as a detached process with its output in files, in a plain git worktree, and no herdr pane or layout. It survives a Paneyard restart, `get_run` shows the tail of its transcript and, new with this backend, its cost and token usage, a permission it needs becomes a `blocked` report, `bin/paneyard attach <run>` follows it live (transcript, status, reports) and sends what you type to it, and `bin/paneyard takeover <run>` stops it and resumes its conversation interactively in your terminal. herdr stays the default. [docs/process-backend.md](./docs/process-backend.md) has the design.
 
 
@@ -371,6 +373,7 @@ Pane layouts are set per workspace ([above](#workspace-layouts)). Paneyard sets 
 ## Documentation
 
 - [docs/herdr-plugin-plan.md](./docs/herdr-plugin-plan.md) — how the herdr plugin is put together, and why.
+- [docs/multi-repository.md](./docs/multi-repository.md) — workspaces of several repositories: one job, a worktree of each, a candidate per repository.
 - [docs/process-backend.md](./docs/process-backend.md) — running a job's session without herdr: what replaces each part of herdr, and what is not offered.
 - [docs/operating.md](./docs/operating.md) — running the orchestrator day to day: preparing repositories, base branches, git and cleanup rules, workspace layouts, MCP endpoints, troubleshooting a failed launch.
 - [docs/README.md](./docs/README.md) — index of the design records behind the current architecture.

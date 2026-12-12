@@ -38,6 +38,7 @@ module Orchestrator
 
           patterns = (run.artifact_patterns + JobConfig.artifact_patterns!(artifacts)).uniq
           handoff = prepare!(run, patterns)
+          handoff.merge!(repository_candidates(run, handoff)) if run.multi_repository?
           created = queue_successor!(run, session, handoff, successor) if successor.present?
           handoff["successor_run_id"] = created&.run_id
           handoff["artifact_patterns"] = patterns
@@ -69,6 +70,36 @@ module Orchestrator
         run_id: run.run_id, repository_path: WorktreeJanitor.repository_for(run), path: run.target_root,
         branch: run.branch_name, base_branch: run.base_branch, artifacts:, commit:
       )
+    rescue Runner::Error => error
+      raise error.class, "#{run.primary_repository_name}: #{error.message}" if run.multi_repository?
+
+      raise
+    end
+
+    # A multi-repository job's other repositories, each checked as the
+    # primary is (on its branch's tip, nothing uncommitted; artifacts are the
+    # primary's alone) and given a candidate only when it has commits of its
+    # own. `commits` ({ name => commit }) rechecks an accepted handoff.
+    # Returns { "repositories" => every one's { "name", "branch",
+    # "base_branch", "commit", "commits_ahead" }, "candidates" => [{ "name",
+    # "branch", "commit" }] }, the primary's from `primary`.
+    def repository_candidates(run, primary, commits: nil)
+      runner = Runner.for(run)
+      extras = run.extra_worktrees.map do |worktree|
+        prepared = runner.prepare_handoff(
+          run_id: run.run_id, repository_path: worktree.fetch("repository_path"), path: worktree.fetch("path"),
+          branch: worktree.fetch("branch"), base_branch: worktree.fetch("base_branch"), artifacts: [],
+          commit: commits&.fetch(worktree.fetch("name"), nil)
+        )
+        prepared.merge("name" => worktree.fetch("name"))
+      rescue Runner::Error => error
+        raise error.class, "#{worktree.fetch('name')}: #{error.message}"
+      end
+      all = [ primary.merge("name" => run.primary_repository_name), *extras ].map do |prepared|
+        prepared.slice("name", "branch", "base_branch", "commit", "commits_ahead")
+      end
+      { "repositories" => all,
+        "candidates" => all.select { |prepared| prepared["commits_ahead"].to_i.positive? }.map { |prepared| prepared.slice("name", "branch", "commit") } }
     end
 
     # Rechecked just before shutdown, so later edits or branch changes never
@@ -78,13 +109,31 @@ module Orchestrator
       if run.local_handoff? && session&.handoff.present?
         handoff = session.handoff
         refreshed = prepare!(run, Array(handoff["artifact_patterns"]), commit: handoff.fetch("commit"))
+        if run.multi_repository?
+          commits = Array(handoff["repositories"]).to_h { |repository| [ repository.fetch("name"), repository.fetch("commit") ] }
+          repository_candidates(run, refreshed, commits:)
+        end
         session.update!(handoff: handoff.merge(refreshed.slice("artifacts", "artifacts_dir")))
         return true
       end
 
-      Runner.for(run).verify_job_finished!(
-        repository_path: WorktreeJanitor.repository_for(run), path: run.target_root,
-        branch: run.branch_name, base_branch: run.base_branch
+      runner = Runner.for(run)
+      return verify!(runner, run, run.worktrees.first) unless run.multi_repository?
+
+      # Every repository's worktree, each against its own base.
+      run.worktrees.each do |worktree|
+        verify!(runner, run, worktree)
+      rescue Runner::Error => error
+        raise error.class, "#{worktree.fetch('name')}: #{error.message}"
+      end
+      true
+    end
+
+    def verify!(runner, run, worktree)
+      runner.verify_job_finished!(
+        repository_path: worktree["primary"] ? WorktreeJanitor.repository_for(run) : worktree.fetch("repository_path"),
+        path: worktree["primary"] ? run.target_root : worktree.fetch("path"),
+        branch: worktree.fetch("branch"), base_branch: worktree.fetch("base_branch")
       )
     end
 
@@ -113,7 +162,13 @@ module Orchestrator
         task:, base_branch: run.branch_name, launcher_variant: run.launcher_variant, model: run.model,
         target_root: run.workspace.checkout_path(run.runner) || WorkspaceCheckout.planned_path(run.workspace, run.runner) || run.target_root,
         status: "queued", launched_by: "handoff", handoff_from_run_id: run.run_id, handoff_key: key,
-        expected_base_sha: handoff.fetch("commit"), **JobConfig.for_successor(run)
+        expected_base_sha: handoff.fetch("commit"), **JobConfig.for_successor(run),
+        # Each other repository starts from its own candidate the same way.
+        repositories: run.repositories.map do |repository|
+          commit = Array(handoff["repositories"]).find { |item| item["name"] == repository["name"] }&.fetch("commit", nil)
+          { "name" => repository.fetch("name"), "base_branch" => repository["branch"].presence || repository.fetch("base_branch"),
+            "expected_base_sha" => commit }.compact
+        end
       )
       successor_run.worktree_name = GitWorktree.name_for(successor_run)
       successor_run.save!

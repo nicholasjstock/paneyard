@@ -51,6 +51,7 @@ module McpTools
 
     def detail(run)
       reopen_problem = Orchestrator::SessionReopen.problem(run) if run.session_over?
+      handoff = run.run_sessions.where.not(handoff: nil).order(:created_at).last&.handoff
       summary(run).merge(
         task: run.task,
         # A command session's command, state (up or ended), exit status,
@@ -70,7 +71,18 @@ module McpTools
         expected_base_sha: run.expected_base_sha,
         # The newest local handoff: candidate commit, saved artifacts, what
         # became of the worktree, any successor.
-        handoff: run.run_sessions.where.not(handoff: nil).order(:created_at).last&.handoff&.except("artifact_patterns"),
+        handoff: handoff&.except("artifact_patterns"),
+        # The handoff's candidate commits, one per repository with commits on
+        # its job branch (handoff's own commit is the primary's).
+        candidates: (candidates(run, handoff) if handoff),
+        # A multi-repository job's worktrees, primary first
+        # (docs/multi-repository.md).
+        repositories: (if run.multi_repository? && !run.command?
+                         run.worktrees.map do |worktree|
+                           { name: worktree["name"], primary: worktree["primary"], worktree: worktree["path"], branch: worktree["branch"],
+                             base_branch: worktree["base_branch"], base_sha: worktree["base_sha"] }
+                         end
+                       end),
         successor_run_ids: Run.where(handoff_from_run_id: run.run_id).order(:created_at).pluck(:run_id).presence,
         worktree: run.target_root,
         worktree_name: run.worktree_name,
@@ -110,6 +122,15 @@ module McpTools
           { at: checkpoint.created_at.iso8601, outcome: checkpoint.outcome, summary: checkpoint.summary }
         end
       ).compact
+    end
+
+    # [{ name, branch, commit }]: a multi-repository handoff's own list, or a
+    # one-repository one's commit when it has commits of its own.
+    def candidates(run, handoff)
+      return handoff["candidates"] if handoff.key?("candidates")
+      return [] unless handoff["commits_ahead"].to_i.positive?
+
+      [ { "name" => run.primary_repository_name, "branch" => handoff["branch"], "commit" => handoff["commit"] } ]
     end
 
     # { run.id => the run_id of its parent } for each of `runs` that is a

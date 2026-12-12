@@ -34,7 +34,7 @@ module Orchestrator
       # itself.
       METHODS = %w[
         ping herdr_status
-        provision_worktree base_branch_problem branch_exists? branch_merged? verify_job_finished!
+        provision_worktree provision_job base_branch_problem branch_exists? branch_merged? verify_job_finished!
         worktree_registered? release_worktree prepare_handoff remove_worktree reclaim_worktrees origin_url check_repository
         ensure_checkout
         check_projects_dir check_project create_project

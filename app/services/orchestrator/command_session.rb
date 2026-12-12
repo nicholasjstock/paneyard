@@ -41,7 +41,7 @@ module Orchestrator
     TIMEOUT_GRACE = 2.minutes
 
     # runs.job_config for a command session. Raises Invalid.
-    def config!(command:, env: nil, ref: nil, port: nil, long_lived: nil, timeout_minutes: nil)
+    def config!(command:, env: nil, ref: nil, refs: nil, port: nil, long_lived: nil, timeout_minutes: nil)
       command = command.to_s
       raise Invalid, "a command session needs a command" if command.strip.empty?
       raise Invalid, "command is limited to #{MAX_COMMAND} characters" if command.length > MAX_COMMAND
@@ -49,17 +49,33 @@ module Orchestrator
       env = env!(env)
       ref = ref.to_s.strip.presence
       raise Invalid, "ref #{ref.inspect} is not a git ref or commit" if ref && !ref.match?(REF)
+      refs = refs.to_h.transform_values { |value| value.to_s.strip }.compact_blank
+      refs.each { |name, value| raise Invalid, "ref #{value.inspect} for #{name} is not a git ref or commit" unless value.match?(REF) }
 
       port = boolean!(port, "port")
       long_lived = boolean!(long_lived, "longLived") || port
       timeout_minutes = JobConfig.integer!(timeout_minutes, "timeoutMinutes", 1..JobConfig::MAX_TIMEOUT_MINUTES)
       timeout_minutes ||= long_lived ? DEFAULT_LONG_LIVED_TIMEOUT_MINUTES : DEFAULT_TIMEOUT_MINUTES
       {
-        "kind" => KIND, "command" => command, "env" => env.presence, "ref" => ref, "port" => (true if port),
+        "kind" => KIND, "command" => command, "env" => env.presence, "ref" => ref, "refs" => refs.presence, "port" => (true if port),
         "long_lived" => (true if long_lived), "timeout_minutes" => timeout_minutes, "backend" => "process"
       }.compact
     rescue JobConfig::Invalid => error
       raise Invalid, error.message
+    end
+
+    # queue_run's ref in a workspace with several repositories: a string is
+    # the primary's; an object { repository name => ref } names any of them.
+    # Returns [the primary's ref or nil, { other name => ref }]. Raises
+    # Invalid naming an unknown repository.
+    def split_refs(workspace, ref)
+      return [ ref, {} ] unless ref.is_a?(Hash)
+
+      ref = ref.transform_keys(&:to_s)
+      unknown = ref.keys - workspace.repository_names
+      raise Invalid, "ref names #{unknown.map(&:inspect).join(', ')}, not a repository of workspace #{workspace.name.inspect}" if unknown.any?
+
+      [ ref[workspace.primary_repository_name], ref.except(workspace.primary_repository_name) ]
     end
 
     def env!(env)
@@ -130,13 +146,28 @@ module Orchestrator
       end
 
       repository_path = WorkspaceCheckout.ensure!(run.workspace, run.runner)
-      started = runner.start_command(
+      spec = {
         run_id: run.run_id, label: run.run_id, repository_path:, ref: ref(run), command: run.job_config.fetch("command"),
         env: run.job_config["env"] || {}, port: run.job_config["port"] == true,
         timeout_seconds: run.timeout_minutes * 60
-      )
+      }
+      # Several repositories: each checked out at <checkout>/<name>, the
+      # primary first; only then, so a one-repository spec is as it was.
+      if run.multi_repository?
+        spec[:repositories] = [ { "name" => run.primary_repository_name, "repository_path" => repository_path, "ref" => ref(run) } ] +
+          run.repositories.map do |repository|
+            name = repository.fetch("name")
+            { "name" => name, "repository_path" => WorkspaceCheckout.ensure_repository!(run.workspace, run.runner, name),
+              "ref" => refs(run).fetch(name) }
+          end
+      end
+      started = runner.start_command(spec)
       id = started.fetch("id")
       run.update!(source_root: repository_path, target_root: started.fetch("target_root"), base_sha: started.fetch("commit"))
+      if run.multi_repository?
+        commits = started.fetch("commits")
+        run.update!(repositories: run.repositories.map { |repository| repository.merge("base_sha" => commits[repository.fetch("name")]) })
+      end
       session.update!(herdr_workspace_id: id, herdr_tab_id: id, herdr_pane_id: id, pid: started.fetch("pid"),
         port: started["port"], status: "running", agent_status: "running", started_at: Time.current, last_seen_at: Time.current)
       session
@@ -148,6 +179,14 @@ module Orchestrator
     # What it checks out: the caller's ref, else the run's base branch.
     def ref(run)
       run.job_config["ref"].presence || run.base_branch
+    end
+
+    # A multi-repository command session's other repositories' refs: the one
+    # the caller named, else that repository's base branch.
+    def refs(run)
+      run.repositories.to_h do |repository|
+        [ repository.fetch("name"), run.job_config.dig("refs", repository.fetch("name")).presence || repository.fetch("base_branch") ]
+      end
     end
 
     # The reconciler's look (RunSessionRunner.refresh! hands command
@@ -241,6 +280,11 @@ module Orchestrator
       end
       {
         command: run.job_config["command"], ref: ref(run), commit: run.base_sha,
+        # Several repositories: each one's ref and the commit it ran at.
+        repositories: (if run.multi_repository?
+                         [ { name: run.primary_repository_name, ref: ref(run), commit: run.base_sha } ] +
+                           run.repositories.map { |repository| { name: repository["name"], ref: refs(run)[repository["name"]], commit: repository["base_sha"] } }
+                       end),
         env: run.job_config["env"]&.keys, port: session&.port, long_lived: run.long_lived_command?,
         timeout_minutes: run.timeout_minutes,
         state: if session.nil? then run.status == "queued" ? "queued" : "ended"

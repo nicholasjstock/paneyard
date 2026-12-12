@@ -4,6 +4,9 @@ module McpTools
     # Shared by /mcp/run and /mcp/admin, so the text must not assume which
     # kind of caller is reading it.
     description "Queue a separate job. It gets its own worktree, `paneyard/<name>` branch and agent session, " \
+      "and in a workspace with several repositories (list_workspaces' repositories) one job directory with a " \
+      "worktree of every repository at <job directory>/<name>, each on that branch from its own base, so one job " \
+      "can change several repositories together (queue one job, not one per repository); it " \
       "starts when a concurrency slot frees, and shares none of your context -- write the task as a complete " \
       "brief: goal, constraints, relevant files, and how to tell it worked. Its branch starts from baseBranch (any " \
       "local branch of the workspace's repository, checked out or not; default: the workspace's defaultBaseBranch) " \
@@ -14,7 +17,7 @@ module McpTools
       "the repository you mean, or, if none is, register it with register_workspace first. When this job must build " \
       "on other jobs' work, pass their runIds as after: it stays queued, holding no slot, until each of them has " \
       "its commits merged into the shared baseBranch, and only then gets its worktree, from the base including " \
-      "that work. If one of them fails or is stopped first, it waits as blocked (get_run says why) instead of " \
+      "that work (in a workspace with several repositories: in each repository's own base, for every repository it changed). If one of them fails or is stopped first, it waits as blocked (get_run says why) instead of " \
       "launching. Use after for a genuine order dependency, not to serialise jobs that merely touch the same files. " \
       "Pass runner (a machine, from list_runners where offered) only when the operator names one; by default the job " \
       "runs on your own machine from inside a run, else on a runner with a checkout of the workspace (the local one " \
@@ -31,7 +34,9 @@ module McpTools
       "(duplicate: true), so a call whose answer was lost can simply be sent again. " \
       "Operator-only (/mcp/admin): kind command queues a command session instead of an agent job -- `command` (a " \
       "shell string, run as given) in a fresh checkout of the workspace at `ref` (a branch, tag or commit, or a ref " \
-      "fetched from origin such as refs/pull/N/head; default baseBranch), with `env`, $PANEYARD_OUT for result files " \
+      "fetched from origin such as refs/pull/N/head; default baseBranch; in a workspace with several repositories, " \
+      "each repository is checked out at <checkout>/<name>, ref and baseBranch may be { name: ref } objects, and the command " \
+      "starts in <checkout>), with `env`, $PANEYARD_OUT for result files " \
       "and, with port: true, a free port in $PORT. Nothing merges back. It ends with its exit status (0 done, else " \
       "failed) or at timeoutMinutes (default 60; a day for longLived or port, which are up until cancelled); " \
       "get_run shows its state, log tail, port and out files, cancel_run stops it. It needs no driver or model and " \
@@ -44,9 +49,15 @@ module McpTools
         env: { type: "object", additionalProperties: { type: "string" }, description: "kind command: environment variables for the command, on top of the runner's own." },
         port: { type: "boolean", description: "kind command: a free port in $PORT, shown by get_run. Makes it long-lived." },
         longLived: { type: "boolean", description: "kind command: a server-like command, up until cancelled or its timeout (default a day); takes no command slot." },
-        ref: { type: "string", description: "kind command: the branch, tag, commit or origin ref (refs/pull/N/head) to check out (default baseBranch)." },
+        ref: {
+          anyOf: [ { type: "string" }, { type: "object", additionalProperties: { type: "string" } } ],
+          description: "kind command: the branch, tag, commit or origin ref (refs/pull/N/head) to check out (default baseBranch). In a workspace with several repositories, an object { repository name: ref } names one per repository (the others: their baseBranch); a string is the primary repository's."
+        },
         workspace: { type: "string", description: "Workspace name to queue the run in. Required from outside a run." },
-        baseBranch: { type: "string", description: "Local branch to start from and merge back into (default: the workspace's defaultBaseBranch)." },
+        baseBranch: {
+          anyOf: [ { type: "string" }, { type: "object", additionalProperties: { type: "string" } } ],
+          description: "Local branch to start from and merge back into (default: the workspace's defaultBaseBranch). In a workspace with several repositories (list_workspaces' repositories), an object { repository name: branch } names one per repository, each defaulting to its own defaultBaseBranch; a string is the primary repository's."
+        },
         driver: { type: "string", enum: Run::LAUNCHER_VARIANTS, description: "Which agent runs it (default claude)." },
         model: { type: "string", description: "Model id for that agent's CLI (default: the driver's default model; list_models, where offered, lists them)." },
         after: {
@@ -101,8 +112,13 @@ module McpTools
         refusal = herdr_refusal(machine, mode:, herdr_session: herdrSession)
         return ToolResponse.error(refusal, code: "herdr_unavailable") if refusal
       end
-      base_branch = Orchestrator::RunBaseBranch.for(target, baseBranch)
+      requested_base, repositories = Orchestrator::RunBaseBranch.split(target, baseBranch)
+      if repositories.any? && herdrSession.present?
+        raise ArgumentError, "herdrSession is not supported for a job in a workspace with several repositories yet; queue it without herdrSession"
+      end
+      base_branch = Orchestrator::RunBaseBranch.for(target, requested_base)
       problem = Orchestrator::RunBaseBranch.problem(target, base_branch, runner: machine)
+      problem = [ problem, *Orchestrator::RunBaseBranch.extra_problems(target, repositories, runner: machine) ].compact.join("\n").presence
       return ToolResponse.error(problem, code: "base_branch_invalid") if problem
 
       dependencies = Orchestrator::RunDependencies.validate!(after, workspace: target, base_branch:)
@@ -112,7 +128,7 @@ module McpTools
         run_id: "run-#{Time.current.strftime('%Y%m%d-%H%M%S')}-#{SecureRandom.hex(2)}",
         task:, base_branch:, launcher_variant: driver.presence || "claude", model: model.to_s.strip.presence,
         target_root: planned_root(target, machine), status: "queued", launched_by: "mcp", dependency_run_ids: dependencies.map(&:run_id),
-        client_key:, **configuration
+        client_key:, repositories:, **configuration
       )
       run.worktree_name = Orchestrator::GitWorktree.name_for(run)
       begin
@@ -154,14 +170,17 @@ module McpTools
         return ToolResponse.structured(answer(existing, target).merge(duplicate: true))
       end
 
-      config = Orchestrator::CommandSession.config!(command:, env:, ref:, port:, long_lived: longLived, timeout_minutes: timeoutMinutes)
+      primary_ref, refs = Orchestrator::CommandSession.split_refs(target, ref)
+      config = Orchestrator::CommandSession.config!(command:, env:, ref: primary_ref, refs:, port:, long_lived: longLived, timeout_minutes: timeoutMinutes)
       machine = Orchestrator::RunRunner.choose!(target, runner, caller_run: nil)
-      base_branch = Orchestrator::RunBaseBranch.for(target, baseBranch)
+      requested_base, repositories = Orchestrator::RunBaseBranch.split(target, baseBranch)
+      base_branch = Orchestrator::RunBaseBranch.for(target, requested_base)
       dependencies = Orchestrator::RunDependencies.validate!(after, workspace: target, base_branch:)
       run = target.runs.new(
         runner: machine, run_id: "run-#{Time.current.strftime('%Y%m%d-%H%M%S')}-#{SecureRandom.hex(2)}",
         task: task.presence || command, base_branch:, launcher_variant: Run::COMMAND, target_root: planned_root(target, machine),
-        status: "queued", launched_by: "mcp", dependency_run_ids: dependencies.map(&:run_id), client_key:, job_config: config
+        status: "queued", launched_by: "mcp", dependency_run_ids: dependencies.map(&:run_id), client_key:, job_config: config,
+        repositories:
       )
       begin
         run.save!
@@ -185,6 +204,7 @@ module McpTools
         return {
           run_id: run.run_id, kind: Orchestrator::CommandSession::KIND, workspace: target.name, runner: machine.name,
           command: run.job_config["command"], ref: Orchestrator::CommandSession.ref(run), status: run.status,
+          refs: (Orchestrator::CommandSession.refs(run) if run.multi_repository?),
           long_lived: run.long_lived_command?, port: run.job_config["port"], timeout_minutes: run.timeout_minutes,
           after: run.dependency_run_ids.presence, client_key: run.client_key,
           command_capacity: { limit_per_runner: Orchestrator::CommandSession.limit,
@@ -207,6 +227,8 @@ module McpTools
         capacity: { limit: Orchestrator::RunConcurrency.limit, in_flight: Orchestrator::RunConcurrency.in_flight }
       }
       response[:client_key] = run.client_key if run.client_key
+      # A multi-repository job: each repository and the branch it starts from.
+      response[:repositories] = run.worktrees.map { |worktree| worktree.slice("name", "base_branch") } if run.multi_repository?
       # Only for a runner with a cap of its own.
       if machine.max_concurrent_runs
         response[:runner_capacity] = { limit: machine.max_concurrent_runs, in_flight: Orchestrator::RunConcurrency.in_flight_on(machine) }

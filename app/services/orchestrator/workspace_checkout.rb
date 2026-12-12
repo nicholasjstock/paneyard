@@ -111,6 +111,46 @@ module Orchestrator
       record!(workspace, runner, result.fetch("repository_path"), origin: result["origin_url"])
     end
 
+    # An extra repository's path on `runner` (docs/multi-repository.md), cloned
+    # first from its own origin when that runner has none, into its projects
+    # directory as <projects dir>/<workspace name>-<repository name>. The
+    # primary's is ensure!'s.
+    def ensure_repository!(workspace, runner, name)
+      runner ||= RegisteredRunner.local
+      return ensure!(workspace, runner) if name == workspace.primary_repository_name
+
+      lock(workspace, runner).synchronize do
+        workspace.reload
+        repository = workspace.extra_repository(name) || raise(Unavailable, "Workspace #{workspace.name.inspect} has no repository #{name.inspect}.")
+        existing = workspace.repository_checkout_path(name, runner)
+        return existing if existing
+
+        dir = runner.clone_projects_dir
+        if dir.blank? || !workspace.name.to_s.match?(DIRECTORY_NAME)
+          raise Unavailable, "Runner #{runner.name} has no checkout of repository #{name.inspect} of workspace #{workspace.name.inspect}, " \
+            "and no projects directory to clone it into."
+        end
+        origin = repository["origin_url"].presence ||
+          raise(Unavailable, "Repository #{name.inspect} of workspace #{workspace.name.inspect} has no origin to clone it from.")
+        path = "#{dir.delete_suffix('/')}/#{workspace.name}-#{name}"
+        result = begin
+          Runner.for(runner).ensure_checkout(path:, origin_url: origin, default_base_branch: repository["default_base_branch"])
+        rescue Runner::Unreachable
+          raise
+        rescue Runner::Error => error
+          raise Unavailable, "Could not check repository #{name.inspect} of workspace #{workspace.name.inspect} out on runner #{runner.name}: #{error.message}"
+        end
+        if (problems = result.fetch("problems")).any?
+          raise Unavailable, "#{result.fetch('repository_path')} on runner #{runner.name} cannot be used for repository #{name.inspect}: " \
+            "#{problems.map { |problem| problem.fetch('message') }.join(' ')}"
+        end
+
+        workspace.record_extra_checkout(name, runner, result.fetch("repository_path"))
+        workspace.save!
+        result.fetch("repository_path")
+      end
+    end
+
     def record!(workspace, runner, repository_path, origin: nil)
       ::WorkspaceCheckout.create!(workspace:, runner:, repository_path:)
       workspace.checkouts.reset

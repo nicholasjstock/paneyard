@@ -146,6 +146,48 @@ RSpec.describe Orchestrator::RunMove, type: :request do
     expect(File.directory?(run.target_root)).to be(true)
   end
 
+  it "moves every repository of a multi-repository job, cloning the missing ones there", :fake_herdr do
+    nas_root = File.join(there_root, "nas")
+    nas = RegisteredRunner.create!(name: "nas", kind: "remote", url: "http://nas.tailnet.test:3100", projects_dir: File.join(nas_root, "Source"))
+    on_nas = Orchestrator::Runner::Local.new(runtime_root: File.join(nas_root, "run_sessions"))
+    allow(Orchestrator::Runner).to receive(:resolve).and_wrap_original do |original, record|
+      record&.name == "nas" ? on_nas : original.call(record)
+    end
+    lib = create_source_checkout(name: "lib")
+    added, = Orchestrator::WorkspaceRegistration.add_repository(workspace, path: lib)
+    expect(added).to be_present
+    # Where the other machine clones each from.
+    workspace.update!(origin_url: workspace.repository_path,
+      extra_repositories: workspace.extra_repositories.map { |repository| repository.merge("origin_url" => lib) })
+    run = launched("Change lib")
+    lib_worktree = run.worktrees.last.fetch("path")
+    git(lib_worktree, "config", "user.email", "agent@example.test")
+    git(lib_worktree, "config", "user.name", "Agent")
+    File.write(File.join(lib_worktree, "client.rb"), "v2\n")
+    git(lib_worktree, "add", "client.rb")
+    git(lib_worktree, "commit", "-q", "-m", "Client v2")
+    File.write(File.join(lib_worktree, "wip.txt"), "wip\n")
+    report(run, "done", "## Ready")
+
+    moved = nil
+    perform_enqueued_jobs(only: [ RunDispatchJob, StartRunSessionJob ]) { moved = described_class.call(run, to: "nas") }
+
+    expect(moved).to include(from: "local", to: "nas", reopen_error: nil)
+    run.reload
+    expect(run.runner).to eq(nas)
+    expect(workspace.reload.repository_checkout_path("lib", nas)).to eq(File.join(nas_root, "Source", "#{workspace.name}-lib"))
+    there_lib = run.worktrees.last.fetch("path")
+    expect(there_lib).to start_with(nas_root).and end_with("/lib")
+    expect(File.dirname(there_lib)).to eq(run.job_root)
+    expect(File.read(File.join(there_lib, "client.rb"))).to eq("v2\n")
+    expect(File.read(File.join(there_lib, "wip.txt"))).to eq("wip\n")
+    expect(run.moves.sole.transferred["repositories"].sole).to include("name" => "lib", "source_worktree" => "kept",
+      "untracked_files" => [ "wip.txt" ])
+    # Reopened there on the moved worktrees, in the same job directory.
+    expect(run.live_session).to be_present
+    expect(fake_herdr.requests_for("workspace.create").last).to include("cwd" => run.job_root)
+  end
+
   it "moves a run to a runner with no checkout of the workspace, cloning one there first", :fake_herdr do
     nas_root = File.join(there_root, "nas")
     nas = RegisteredRunner.create!(name: "nas", kind: "remote", url: "http://nas.tailnet.test:3100", projects_dir: File.join(nas_root, "Source"))

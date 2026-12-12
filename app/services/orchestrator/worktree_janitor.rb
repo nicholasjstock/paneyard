@@ -43,7 +43,25 @@ module Orchestrator
         Rails.logger.warn("WorktreeJanitor: #{workspace.name} on #{runner.name}: #{error.message}")
         0
       end
-      reclaimed + sweep_left_behind(workspace)
+      reclaimed + sweep_extra_repositories(workspace) + sweep_left_behind(workspace)
+    end
+
+    # A multi-repository job's other worktrees (Run#extra_worktrees), each
+    # handed to its runner with its own repository's checkout, by the same
+    # rule.
+    def sweep_extra_repositories(workspace)
+      worktrees = finished(workspace).includes(:runner).select(&:multi_repository?).flat_map do |run|
+        run.extra_worktrees.map { |worktree| [ run.runner, worktree ] }
+      end
+      worktrees.group_by { |runner, worktree| [ runner, worktree["repository_path"] ] }.sum do |(runner, repository_path), group|
+        next 0 if repository_path.nil? || !Sandbox.allows_path?(repository_path)
+
+        Runner.for(runner).reclaim_worktrees(repository_path:,
+          worktrees: group.filter_map { |_runner, worktree| { "path" => worktree["path"], "base_branch" => worktree["base_branch"] } if worktree["path"] })
+      rescue Runner::Error => error
+        Rails.logger.warn("WorktreeJanitor: #{workspace.name} on #{runner.name}: #{error.message}")
+        0
+      end
     end
 
     def sweep_left_behind(workspace)
@@ -68,6 +86,9 @@ module Orchestrator
       raise Error, "Run #{run.run_id} has no managed worktree" if run.worktree_name.blank? || run.target_root.blank?
 
       Runner.for(run).remove_worktree(repository_path: repository_for(run), path: run.target_root, force:)
+      run.extra_worktrees.each do |worktree|
+        Runner.for(run).remove_worktree(repository_path: worktree.fetch("repository_path"), path: worktree.fetch("path"), force:)
+      end
       run
     end
 
@@ -91,7 +112,36 @@ module Orchestrator
         options[:keep_paths] = Array(handoff["artifact_patterns"])
         options[:saved] = Array(handoff["artifacts"]).to_h { |artifact| [ artifact.fetch("path"), artifact.fetch("sha256") ] }
       end
+      released = Runner.for(run).release_worktree(**options)
+      return released unless run.multi_repository?
+
+      # A multi-repository job's others, each by the same rule against its
+      # own base (and, finishing a local handoff, its own candidate). All of
+      # them are tried; it was released only if every one went.
+      run.extra_worktrees.map { |worktree| release_extra!(run, worktree, finalizing:, handoff:) }.all? && released
+    end
+
+    def release_extra!(run, worktree, finalizing:, handoff:)
+      options = { repository_path: worktree.fetch("repository_path"), path: worktree.fetch("path"), base_branch: worktree.fetch("base_branch") }
+      options[:branch] = worktree.fetch("branch") if finalizing
+      if handoff.present?
+        recorded = Array(handoff["repositories"]).find { |repository| repository["name"] == worktree.fetch("name") }
+        options[:handoff_commit] = recorded.fetch("commit") if recorded
+      end
       Runner.for(run).release_worktree(**options)
+    rescue Runner::Error => error
+      raise error.class, "#{worktree.fetch('name')}: #{error.message}"
+    end
+
+    # Whether any of the run's worktrees is still there.
+    def any_worktree?(run)
+      runner = Runner.for(run)
+      return true if runner.worktree_registered?(repository_path: repository_for(run), path: run.target_root)
+
+      run.extra_worktrees.any? do |worktree|
+        worktree["path"].present? && worktree["repository_path"].present? &&
+          runner.worktree_registered?(repository_path: worktree["repository_path"], path: worktree["path"])
+      end
     end
 
     # The repository the run's worktree was made from, as recorded then.

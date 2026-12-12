@@ -17,3 +17,11 @@ output_argument = "--out"
 summary = "summary.json"
 tier = "probe"
 calibration = ["script/smoke_admin_commands", "--calibrate"]
+
+[experiments.admin-agent-multi-repo-change]
+question = "Asked for one change that needs edits in two repositories of a project (rename lib's hello to greet and update app's call), does an operator's /mcp/admin agent on the cheapest model queue one job that changes both, and do both repositories get candidate commits? With multi-repository workspaces the project is one workspace and one job gets a worktree of each; without them (main before this change) the agent can only queue a job per repository, so no one job changes both. --app-root runs the same probe on another checkout's code."
+command = ["script/smoke_multi_repo", "--paid", "--max-usd", "1"]
+output_argument = "--out"
+summary = "summary.json"
+tier = "probe"
+calibration = ["script/smoke_multi_repo", "--calibrate"]

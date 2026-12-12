@@ -7,7 +7,11 @@ module McpTools
       "For a live process-backend session, transcriptFrom also returns `transcript`: its rendered lines from " \
       "that position on, `next` (the position to pass next time) and the agent's current status. A command " \
       "session (kind command) has `command`: its state (up or ended), exit status, port, log tail and out files; " \
-      "transcriptFrom follows its log, and outFile returns one out file's content."
+      "transcriptFrom follows its log, and outFile returns one out file's content. A job in a workspace with several " \
+      "repositories has `repositories`: each one's worktree in its job directory, branch, base branch and base " \
+      "commit (a command session's `command.repositories`: each one's ref and commit). A local handoff has " \
+      "`candidates`: [{ name, branch, commit }], one per repository with commits on its job branch, none for one " \
+      "left untouched; handoff.commit stays the primary repository's."
     input_schema(
       properties: {
         runId: { type: "string" },

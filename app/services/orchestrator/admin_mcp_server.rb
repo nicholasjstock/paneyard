@@ -9,7 +9,7 @@ module Orchestrator
   # registered workspace, or an explicit `workspace:` argument).
   #
   # register_workspace, register_runner, create_workspace, get_settings,
-  # update_settings, update_workspace_layout, list_runners, close_session,
+  # update_settings, update_workspace_layout, update_workspace, list_runners, close_session,
   # reopen_session, move_run, cancel_run, update_run_dependencies and
   # open_lobby are the tools only this endpoint has beyond ping: changing what
   # Paneyard manages or what panes a run starts, ending a session or bringing
@@ -36,6 +36,7 @@ module Orchestrator
       ::McpTools::GetSettingsTool,
       ::McpTools::UpdateSettingsTool,
       ::McpTools::UpdateWorkspaceLayoutTool,
+      ::McpTools::UpdateWorkspaceTool,
       ::McpTools::CloseSessionTool,
       ::McpTools::TakeOverSessionTool,
       ::McpTools::ReopenSessionTool,
@@ -82,7 +83,9 @@ module Orchestrator
       "env, and port: true for a server (a free port in $PORT; get_run shows it). It writes result files to " \
       "$PANEYARD_OUT, ends with its exit status and log tail (get_run's command; outFile reads a result file), " \
       "and cancel_run stops it; it takes no agent slot. This is how Lab runs checks, benchmarks, serve checks and " \
-      "previews.".freeze
+      "previews. A workspace may hold several repositories (list_workspaces' repositories): a job queued there gets " \
+      "a worktree of every one in one job directory, so a change that spans them is one job, not one per " \
+      "repository; baseBranch may then be { repository name: branch }.".freeze
 
     def build
       MCP::Server.new(

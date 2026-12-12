@@ -12,7 +12,10 @@ module McpTools
       "(this orchestrator's machine), null when it has none yet; originUrl is the repository other machines clone. " \
       "runners lists the machines (list_runners) a job of the workspace can run on: each with repositoryPath, its " \
       "checkout there, or null with checkedOut false when that runner will clone the repository into its projects " \
-      "directory when a job first needs it."
+      "directory when a job first needs it. repositories lists the workspace's repositories, primary first (the one " \
+      "repositoryPath and defaultBaseBranch describe): each with name, repositoryPath, defaultBaseBranch, originUrl and " \
+      "checkouts by runner. With more than one, every job gets a worktree of each, at <job directory>/<name>; " \
+      "register_workspace's addTo or update_workspace adds one."
     input_schema(properties: {}, required: [])
 
     def self.call(server_context:)
@@ -40,8 +43,27 @@ module McpTools
         is_default: workspace == default,
         active_runs:,
         lobby: lobby(workspace),
-        runners: runners(workspace)
+        runners: runners(workspace),
+        repositories: repositories(workspace)
       }
+    end
+
+    # Every repository of the workspace, primary first: its name (a job's
+    # <job directory>/<name>), its checkout on the local runner, its default
+    # base branch and origin, and its checkout on each runner that has one.
+    def self.repositories(workspace)
+      runners = RegisteredRunner.all.index_by(&:id)
+      workspace.repository_list.map do |repository|
+        name = repository.fetch("name")
+        checkouts =
+          if repository["primary"]
+            workspace.checkouts.to_h { |checkout| [ checkout.runner.name, checkout.repository_path ] }
+          else
+            workspace.extra_repository(name).fetch("checkouts", {}).filter_map { |id, path| [ runners[id.to_i]&.name, path ] if runners[id.to_i] }.to_h
+          end
+        { name:, primary: repository["primary"], repository_path: workspace.repository_checkout_path(name),
+          default_base_branch: repository["default_base_branch"], origin_url: repository["origin_url"], checkouts: }
+      end
     end
 
     # Each runner a run of the workspace can go on (queue_run's runner), local

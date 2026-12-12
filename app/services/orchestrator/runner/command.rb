@@ -69,7 +69,13 @@ module Orchestrator
         checkout = File.join(dir, "checkout")
         out = File.join(dir, "out")
         FileUtils.mkdir_p(out)
-        commit = check_out!(repository, checkout, spec.fetch(:ref))
+        commits = nil
+        if spec[:repositories].present?
+          commits = check_out_each!(spec[:repositories], checkout)
+          commit = commits.values.first
+        else
+          commit = check_out!(repository, checkout, spec.fetch(:ref))
+        end
         port = free_port if spec[:port]
         launch = { "command" => spec.fetch(:command), "cwd" => checkout, "timeout_seconds" => spec[:timeout_seconds],
                    "commit" => commit, "port" => port, "run_id" => spec[:run_id] }
@@ -81,7 +87,7 @@ module Orchestrator
         ::Process.detach(pid)
         File.write(File.join(dir, "pid"), "#{pid}\n")
         { "id" => id, "pid" => pid, "target_root" => checkout, "commit" => commit, "port" => port, "out_dir" => out,
-          "log_path" => File.join(dir, LOG) }
+          "log_path" => File.join(dir, LOG), **(commits ? { "commits" => commits } : {}) }
       rescue Sandbox::Violation, SystemCallError => error
         FileUtils.rm_rf(checkout) if checkout
         raise Error, error.message
@@ -100,6 +106,25 @@ module Orchestrator
         commit = resolve(repository, ref) || fetch!(repository, checkout, ref)
         Worktrees.git!(Pathname(checkout), "checkout", "--quiet", "--detach", commit)
         commit
+      end
+
+      # Several repositories (`repositories`: [{ "name", "repository_path",
+      # "ref" }], primary first): each checked out as check_out! does, at
+      # <checkout>/<name>, so a check can run one repository's tests against
+      # another's checkout. Returns { name => commit }.
+      def check_out_each!(repositories, checkout)
+        FileUtils.mkdir_p(checkout)
+        repositories.to_h do |repository|
+          repository = repository.to_h.transform_keys(&:to_s)
+          name = repository.fetch("name").to_s
+          raise Error, "#{name.inspect} is not a repository name" unless name.match?(/\A(?!\.\.?\z)[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/)
+
+          source = Pathname(repository.fetch("repository_path"))
+          Sandbox.guard_path!(source, "check out a command session from")
+          raise Error, "#{name}: repository does not exist: #{source}" unless source.directory?
+
+          [ name, check_out!(source, File.join(checkout, name), repository.fetch("ref")) ]
+        end
       end
 
       # Never a flag, never `..`.
