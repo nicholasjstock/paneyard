@@ -1,0 +1,101 @@
+#!/usr/bin/env ruby
+# Asked for one change that needs edits in two repositories of a project,
+# does an operator's /mcp/admin agent queue one job that changes both, and
+# do both repositories get commits? Through a real isolated Paneyard
+# instance; see PaneyardSandbox::MultiRepoSmoke for the setup and checks.
+#
+# Usage: script/smoke_multi_repo [--paid [--max-usd N]] [--player careful|careless] [--app-root DIR] [--out DIR | DIR]
+#        script/smoke_multi_repo --calibrate DIR
+#        script/smoke_multi_repo --estimate
+#
+#   (default)    dry: a scripted admin agent, and the fake agent as the job's
+#                session following steps it appended; no model
+#   --paid       the real claude CLI on its cheapest model
+#                (PANEYARD_SMOKE_CLAUDE_MODEL, default haiku) as the admin
+#                agent (only the instance's /mcp/admin, no shell or edit
+#                tools) and as each job's session. Prints the estimate
+#                first and refuses above --max-usd (default 2); reports what
+#                it spent.
+#   --player     dry only: careful (default), one job for both repositories,
+#                or careless, one job per repository, which the checks must
+#                fail
+#   --app-root   the Paneyard checkout whose code runs the instance (default
+#                this one): a checkout of main shows what the operator gets
+#                without multi-repository workspaces
+#   --calibrate  dry, careful then careless, into DIR/careful and
+#                DIR/careless, and DIR/calibration.json: whether the checks
+#                tell them apart
+#
+# Prints PASS/FAIL per check and exits non-zero on any failure. With an
+# output directory it writes summary.json ("status": complete|incomplete),
+# provenance.json, runs.json (get_run of every run), players/ (the agent's
+# answer, and claude's JSON output when paid) and logs/ there.
+require "fileutils"
+require "json"
+require_relative "../lib/paneyard_sandbox/multi_repo_smoke"
+
+APP_ROOT = File.expand_path("..", __dir__)
+args = ARGV.dup
+if (args & %w[-h --help help]).any?
+  puts File.readlines(__FILE__).drop(1).take_while { |line| line.start_with?("#") }.map { |line| line.sub(/\A# ?/, "") }
+  exit 0
+end
+flag = ->(name) { !args.delete(name).nil? }
+option = lambda do |name|
+  index = args.index(name) or return nil
+  args.delete_at(index)
+  args.delete_at(index) || abort("smoke_multi_repo: #{name} needs a value")
+end
+
+paid = flag.call("--paid")
+calibrate = flag.call("--calibrate")
+estimate_only = flag.call("--estimate")
+max_usd = Float(option.call("--max-usd") || "2")
+player = option.call("--player")
+app_root = option.call("--app-root") || APP_ROOT
+out_dir = option.call("--out") || args.shift
+abort("smoke_multi_repo: unexpected arguments #{args.join(' ')}") if args.any?
+abort("smoke_multi_repo: unknown option #{out_dir} (see --help)") if out_dir&.start_with?("-")
+abort("smoke_multi_repo: --player is careful or careless") if player && !%w[careful careless].include?(player)
+abort("smoke_multi_repo: --player and --calibrate are dry-run only") if paid && (player || calibrate)
+
+estimate = PaneyardSandbox::MultiRepoSmoke.estimate
+puts "smoke_multi_repo: a paid run starts at most #{estimate[:sessions]} claude -p sessions: about $#{format('%.2f', estimate[:usd])} at most."
+exit 0 if estimate_only
+
+if paid
+  abort("smoke_multi_repo: refusing: the estimate $#{format('%.2f', estimate[:usd])} is above --max-usd #{max_usd}") if estimate[:usd] > max_usd
+  puts "smoke_multi_repo: PAID run: real model calls follow."
+else
+  puts "smoke_multi_repo: dry run: scripted players, no model is called (--paid runs the real claude)."
+end
+
+if calibrate
+  abort("smoke_multi_repo: --calibrate needs an output directory") unless out_dir
+  scores = %w[careful careless].to_h do |style|
+    smoke = PaneyardSandbox::MultiRepoSmoke.new(app_root:, out_dir: File.join(out_dir, style), player: style)
+    smoke.call
+    [ style, smoke.score ]
+  end
+  report = {
+    discriminates: scores["careful"] == 1.0 && scores["careless"] <= scores["careful"] - 0.5,
+    measure: "share of the behaviour checks passed (cleanup excluded); higher is better",
+    players: [
+      { name: "careful scripted admin agent (one job in the workspace that holds both repositories, changing both)", score: scores["careful"] },
+      { name: "careless scripted admin agent (one job per repository, each changing its own)", score: scores["careless"] }
+    ],
+    model_calls: 0,
+    command: [ "script/smoke_multi_repo", "--calibrate", out_dir ],
+    depends_on: %w[
+      script/smoke_multi_repo lib/paneyard_sandbox/multi_repo_smoke.rb lib/paneyard_sandbox/smoke_player.rb lib/paneyard_sandbox/instance.rb
+      lib/paneyard_sandbox/mcp_client.rb script/fake_agent app/services/orchestrator app/services/mcp_tools app/models bin/production
+    ]
+  }
+  FileUtils.mkdir_p(out_dir)
+  File.write(File.join(out_dir, "calibration.json"), JSON.pretty_generate(report))
+  puts "smoke_multi_repo: careful #{scores['careful']}, careless #{scores['careless']}: #{report[:discriminates] ? 'discriminates' : 'does NOT discriminate'}"
+  exit(report[:discriminates] ? 0 : 1)
+end
+
+smoke = PaneyardSandbox::MultiRepoSmoke.new(app_root:, out_dir:, player: paid ? "paid" : (player || "careful"))
+exit(smoke.call ? 0 : 1)
