@@ -127,7 +127,7 @@ A workspace is a repository (its origin) with a default base branch, checked out
 A session runs with full access to its own worktree (`--permission-mode bypassPermissions`, `-s danger-full-access`). The per-step filesystem sandbox is gone with the planner that authorized it, and so are the protected-path patterns that outlived it as a line of prompt prose. There is no mandatory PR-review step either: when the operator asks, a session may merge its branch directly into its base branch without waiting on a separate review.
 
 ## Testing Guidelines
-The repository uses RSpec under `spec/`. Add service and job regression coverage for run/session state changes. Run `bundle exec rspec`, `bin/rubocop`, and `git diff --check`. `factory.yml` at the repository root names `bundle exec rspec` as the `tests` command, which Factory (Lab) reads from the base branch on GitHub, so changing it goes through this repository's own review.
+The repository uses RSpec under `spec/`. Add service and job regression coverage for run/session state changes. A run session runs the specs that cover what it touched (`bundle exec rspec spec/path ...`), `bin/rubocop` on the files it changed, and `git diff --check`; it does not run the whole suite. `factory.yml` at the repository root names `bin/verify` as the `tests` command, which Factory (Lab) reads from the base branch on GitHub and runs on every change, in a fresh clone of its commit (it needs no `bin/setup` and no herdr), so changing it goes through this repository's own review.
 
 Stub `Orchestrator::Runner::Herdr` in specs — never open a live socket, because herdr's mutating calls have real, visible effects in the operator's own session. `spec/support/claude_trust.rb` likewise stubs `Runner::ClaudeTrust` so no spec writes the operator's `~/.claude.json` (tag `:claude_trust` to opt out). Do not consume live model capacity to verify dispatch or arg building.
 
@@ -137,10 +137,10 @@ Use real git where git behavior is the thing under test (`spec/services/orchestr
 
 ### Verifying a change from its worktree, before it is merged
 
-The production instance only runs `main`, so it cannot tell you whether a worktree's change works. Verify it where it was made, at the level of fidelity it needs, with one command:
+The production instance only runs `main`, so it cannot tell you whether a worktree's change works. Verify it where it was made, at the level of fidelity it needs, with one command. The workflow runs it on every change (about 8 minutes in a clean clone, most of it rspec); run it by hand when a change touches what only it covers -- `bin/preflight`, `bin/sandbox`, a migration, `bin/production`/`bin/service`, `config/queue.yml` or `config/recurring.yml`:
 
 ```bash
-bin/verify               # rspec, rubocop, git diff --check, bin/preflight, bin/sandbox verify, security audits (~1 min)
+bin/verify               # rspec, rubocop, git diff --check, bin/preflight, bin/sandbox verify, security audits (~8 min)
 bin/verify --prod-copy   # same, with bin/preflight migrating a copy of the production database
 ```
 
@@ -161,7 +161,7 @@ The layers, and what belongs in each:
 
 A sandbox or preflight instance runs with `PANEYARD_SANDBOX=1`, and `Orchestrator::Sandbox` then refuses everything that reaches outside it, whatever its database holds: only its own fake herdr socket (never an inherited `HERDR_SOCKET_PATH`), no workspace, or worktree provisioning or removal, for a repository outside its root (the fake herdr puts worktrees beside the repository, so inside it too), no signal to a pid that is not a fake agent (with `--real-herdr`: that its own sessions did not record), and no call to a remote runner other than the loopback one it started itself (`PANEYARD_SANDBOX_RUNNER_URLS`). The real-herdr opt-in lifts exactly the herdr guard and nothing else. `PANEYARD_STORAGE_DIR` moves the production database files (`config/database.yml`). None of it touches `storage/production*.sqlite3` (other than `--prod-copy`'s read), `tmp/pids/production.pid`, or the production port. If you add a new way for the app to reach outside itself, it belongs in the runner (see "Orchestrator and runner"); add its sandbox guard to `Orchestrator::Sandbox` and `spec/services/orchestrator/sandbox_spec.rb`.
 
-A run session working on this repo should run `bin/verify` before reporting `done`, say in its report which layers it ran and whether they passed, and say that the change takes effect on the running instance only after `bin/service restart` (or `paneyard.restart`) once merged, calling out a migration or a change to `config/queue.yml`, `config/recurring.yml`, `bin/production`/`bin/service` or an initializer.
+A run session working on this repo should run the covering specs, `bin/rubocop` on its changed files and `git diff --check` before reporting `done` (and `bin/verify` when its change touches what only `bin/verify` covers, above), say in its report which layers it ran and whether they passed, and say that the change takes effect on the running instance only after `bin/service restart` (or `paneyard.restart`) once merged, calling out a migration or a change to `config/queue.yml`, `config/recurring.yml`, `bin/production`/`bin/service` or an initializer.
 
 ## Commit & Pull Request Guidelines
 Recent commit history favors short, imperative summaries such as `Flatten ops/ into the repo root` and `Port the TS orchestrator engine to Ruby`. Keep commits focused and descriptive. A run session commits only when the operator asks (see Sessions, Not Orchestration). If the operator opens a PR, it should include a concise problem statement, the implementation approach, any schema or job-queue impact, and manual verification steps. Link related issues when available.

@@ -1,2 +1,2 @@
 commands:
-  tests: bundle exec rspec
+  tests: bin/verify
