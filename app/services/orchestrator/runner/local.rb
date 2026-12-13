@@ -486,6 +486,8 @@ module Orchestrator
       # --- This machine -----------------------------------------------------
 
       # [{ "id", "label" }] the driver's installed CLI offers; [] if none.
+      def subscription_usage(driver) = SubscriptionUsage.read(driver)
+
       def available_models(driver)
         ModelDiscovery.models_for(driver)
       end

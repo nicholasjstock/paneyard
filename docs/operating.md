@@ -309,6 +309,23 @@ A workspace's lobby is your own agent session on the repository's checkout, wher
 
 See AGENTS.md's "MCP Boundary" for the design rules behind both.
 
+### Subscription usage
+
+The read-only admin tool `get_subscription_usage` takes `driver: "claude"` or
+`driver: "codex"` and reports the daemon machine's account windows. Each window
+has an ID, a used fraction, a duration in seconds and a UTC reset timestamp.
+A zero-usage window can have a null reset when it has yet to begin. Incomplete
+or unavailable provider readings never become estimated usage.
+
+Claude uses the signed-in Claude Code profile and Anthropic's account-usage
+endpoint. If a custom `CLAUDE_CONFIG_DIR` is set in your shell, set the same
+path in the daemon's environment. Paneyard reads current credentials without
+refreshing or writing them. Codex uses the installed CLI's App Server account
+RPC. Reads are cached for 90 seconds, and the response keeps the original
+observation time. No agent session or model call is needed.
+
+[Codex App Server protocol](https://learn.chatgpt.com/docs/app-server)
+
 ## The sandbox
 
 `bin/sandbox` runs this checkout's code as a complete, isolated instance, useful both for trying the orchestrator out and for testing changes to it:

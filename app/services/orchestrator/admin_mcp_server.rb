@@ -29,6 +29,7 @@ module Orchestrator
       ::McpTools::GetRunTool,
       ::McpTools::ListWorkspacesTool,
       ::McpTools::ListModelsTool,
+      ::McpTools::GetSubscriptionUsageTool,
       ::McpTools::ListRunnersTool,
       ::McpTools::RegisterWorkspaceTool,
       ::McpTools::RegisterRunnerTool,
