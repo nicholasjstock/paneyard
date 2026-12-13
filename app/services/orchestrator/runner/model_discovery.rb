@@ -74,7 +74,7 @@ module Orchestrator
 
       # stdout of a successful, timely exit, or nil. A CLI that hangs (waiting
       # on a login prompt, say) must not hang the page that asked.
-      def capture(*command)
+      def capture(*command, timeout: COMMAND_TIMEOUT_SECONDS)
         Open3.popen3(*command, pgroup: true) do |stdin, stdout, stderr, wait_thread|
           stdin.close
           # Drained concurrently so neither pipe can fill and stall the CLI; a
@@ -82,7 +82,7 @@ module Orchestrator
           stderr_reader = Thread.new { stderr.read rescue nil }
           stdout_reader = Thread.new { stdout.read rescue nil }
 
-          unless wait_thread.join(COMMAND_TIMEOUT_SECONDS)
+          unless wait_thread.join(timeout)
             ::Process.kill("KILL", -wait_thread.pid) rescue Errno::ESRCH
             return nil
           end

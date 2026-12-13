@@ -16,7 +16,7 @@ RSpec.describe "the admin MCP endpoint", type: :request do
   it "exposes exactly the external tool set" do
     names = Orchestrator::AdminMcpServer::TOOLS.map(&:tool_name)
 
-    expect(names).to contain_exactly("ping_tool", "queue_run", "list_runs", "get_run", "list_workspaces", "list_models", "list_runners", "register_workspace", "register_runner",
+    expect(names).to contain_exactly("ping_tool", "queue_run", "list_runs", "get_run", "list_workspaces", "list_models", "get_subscription_usage", "list_runners", "register_workspace", "register_runner",
       "create_workspace", "get_settings", "update_settings", "update_workspace_layout", "update_workspace", "close_session", "reopen_session", "move_run", "cancel_run",
       "update_run_dependencies", "open_lobby", "send_session_message", "take_over_session")
   end
@@ -90,6 +90,19 @@ RSpec.describe "the admin MCP endpoint", type: :request do
     body = response.body
     body = body.lines.find { |line| line.start_with?("data:") }.delete_prefix("data:") if body.start_with?("event:", "data:")
     JSON.parse(body).fetch("result")
+  end
+
+  it "answers quota reads without a workspace and reports an unavailable observer" do
+    host! "127.0.0.1"
+    usage = { "observedAt" => "2026-12-13T12:00:00Z", "windows" => [] }
+    allow(Orchestrator::Runner.local).to receive(:subscription_usage).with("claude").and_return(usage)
+    allow(Orchestrator::Runner.local).to receive(:subscription_usage).with("codex").and_return(nil)
+
+    expect(call_tool("get_subscription_usage", driver: "claude").fetch("structuredContent")).to eq(usage)
+    expect(call_tool("get_subscription_usage", driver: "codex")).to include(
+      "isError" => true, "structuredContent" => include("error" => "subscription_usage_unavailable")
+    )
+    expect(Orchestrator::RunMcpServer::TOOLS.map(&:tool_name)).not_to include("get_subscription_usage")
   end
 
   describe "reopen_session" do
