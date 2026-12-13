@@ -108,6 +108,36 @@ own (`codex exec resume --help`, codex 0.171). The session lasts until it is
 stopped; a first turn that never starts a thread (a resume of a conversation
 codex does not have) ends it, so the launch fails over to a fresh start.
 
+**Its scratch folder** (`Runner::Scratch`, `<runtime root>/scratch/<run id>`,
+a realpath) is the CLI's `TMPDIR` and `PANEYARD_SCRATCH`, set in the
+supervisor's environment, so every command the agent runs inherits it. It is
+the job's alone, and goes with the worktree: removed when `WorktreeJanitor`
+removes it, kept while a kept worktree is. (A herdr-backend session gets the
+same folder through its CLI's config, claude's `--settings` `env` or codex's
+`shell_environment_policy.set`; a command session's goes with its checkout.)
+
+**When the session ends** (closed, finished, timed out, its process lost or
+its launch failed), `RunSessionRunner.finish!` has the runner stop what the
+job left running, `stop_leftovers` (`Runner::Leftovers`): the session's own
+process group is already stopped, but a server the agent's shell started with
+`nohup`, `setsid` or its own process group is not in it. A process is the
+job's when it is this user's and carries the job's `PANEYARD_SCRATCH`, or its
+working directory is in the scratch folder, or it has no terminal and its
+working directory is in the job's worktree; never this process or its
+ancestors, so another job's processes and the operator's own (a shell in a
+terminal) are left alone. SIGTERM, then SIGKILL after five seconds; what was
+stopped is added to the session's result. Linux reads `/proc`; macOS uses
+`ps -E` and `lsof`.
+
+The prompt tells the agent to put scratch files in `$TMPDIR` and leave the
+cleanup to Paneyard, since a cleanup command at the end of a job (`kill ...;
+rm -rf ...`) is exactly what still asks for permission in bypass mode.
+
+In a sandbox (`PANEYARD_SANDBOX=1`), `Leftovers` stops only processes the
+sandbox may signal: a fake agent's, or one carrying a scratch folder under
+the sandbox root (`Sandbox.allows_leftover?`), which only the sandbox's own
+jobs are given -- so a real agent's server is stopped there too.
+
 **After a restart** nothing needs reattaching: the session's process was
 never Paneyard's child in any way that matters (its own process group,
 stdin from a pipe its supervisor holds, output to files). `RunSessionReconcileJob`
@@ -158,7 +188,14 @@ full-access flags the herdr backend uses (`bypassPermissions`,
   capability. It records a `blocked` report with the tool and its input (so the
   operator is notified and sees the question with the run's other reports),
   and answers claude `{"behavior": "deny"}` with a message telling the agent
-  to stop and wait. Paneyard never allows: granting a permission is the
+  not to wait: if its task can be completed without the step (a cleanup never
+  needs to happen, see above), it skips it and finishes as it would have --
+  reports its result, and calls `job_finished` if the job ends itself; only an
+  agent that cannot go on without it stops and waits for the operator's
+  answer. (2026-12-12: a Lab validate's finishing cleanup was asked for, denied
+  with "stop here", and the finished job waited 120 minutes for its timeout.)
+  The `blocked` report stays, so the operator still sees the question.
+  Paneyard never allows: granting a permission is the
   operator's, and they do it by answering -- `send_session_message`, whose
   text arrives as the agent's next user message -- or by taking the session
   over.
@@ -298,7 +335,27 @@ prints the command to run there.
 
 ## How it is checked
 
-No check runs a real model.
+No check runs a real model, apart from the opt-in `--paid` smoke tests.
+
+- `script/smoke_cleanup` (`PaneyardSandbox::CleanupSmoke`, the Lab probe
+  `denied-cleanup-does-not-hang-job`): one unattended local-handoff job on
+  this backend in an isolated instance with no herdr, in a repository whose
+  `.claude/settings.json` has `ask` rules for `kill` and `rm` (claude still
+  asks for those under `bypassPermissions`, as it asked for the real
+  cleanup). The job adds a line and commits, leaves the repository's preview
+  server running, and is told, in Lab's own words, to delete its throwaway
+  files. Checks: it committed, it ended itself with `job_finished` rather
+  than waiting at a denied step, the server's `TMPDIR` was its own scratch
+  folder, the server was stopped when the job ended and the run says so,
+  and the folder was removed. Dry by default (the fake agent follows
+  scripted steps; `--calibrate` shows a player that waits at the denial
+  fails). `--paid` runs the real claude on haiku as the job (about a cent a
+  run; `--max-usd` caps the estimate); `--insist` asks for the cleanup
+  outright so the model meets the denial; `--app-root` runs it on another
+  checkout's code. On 2026-12-13, paid on the code before this change, haiku
+  ran `rm -rf /tmp/...`, was denied with "stop here" and waited, its server
+  still running; on this code it finished (with `--insist`, after one
+  denial).
 
 - `script/fake_agent` speaks both streams when launched as `claude -p
   --output-format stream-json` or `codex exec --json`, with the usual
@@ -340,7 +397,8 @@ line above, `--permission-prompt-tool` included, and exits cleanly with no
 input (it rejects an unknown flag); `codex exec --json -s danger-full-access
 -c ... resume <id> -` parses and stops only for want of a prompt, while `-s`
 after `resume` is rejected. Not verified: how the real CLIs behave once a
-model answers -- that a denied `permission_prompt` makes claude end its turn,
-that `total_cost_usd` is cumulative and `usage` per turn, the exact codex event
+model answers -- that `total_cost_usd` is cumulative and `usage` per turn, the exact codex event
 names. The first real process-backend job should be watched with `get_run`
-for those.
+for those. (`script/smoke_cleanup --paid` has since shown a denied
+`permission_prompt` steering claude: with the old denial it ended its turn
+and waited; with the current one it skipped the step and finished.)

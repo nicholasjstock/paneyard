@@ -22,6 +22,10 @@ module Orchestrator
     #              writes exit.json; SIGTERM to its group stops it (stop).
     #   out        out/, given to the command as $PANEYARD_OUT, for result
     #              files; with a port, $PORT is a free one.
+    #   scratch    the job's scratch folder (Scratch), its TMPDIR and
+    #              $PANEYARD_SCRATCH, removed with the checkout; stopping it
+    #              also stops what it left running outside its group
+    #              (Leftovers).
     #
     # Everything is in <runtime_root>/command-sessions/<key>, kept after the
     # session ends: its log and out files stay readable. Its herdr-shaped ids
@@ -80,7 +84,8 @@ module Orchestrator
         launch = { "command" => spec.fetch(:command), "cwd" => checkout, "timeout_seconds" => spec[:timeout_seconds],
                    "commit" => commit, "port" => port, "run_id" => spec[:run_id] }
         write_private(File.join(dir, "launch.json"), JSON.generate(launch))
-        env = environment(spec[:env]).merge(OUT_ENV => out, **(port ? { "PORT" => port.to_s } : {}))
+        scratch = Scratch.env(Scratch.create!(runtime_root, spec[:run_id])) if spec[:run_id].present?
+        env = environment(spec[:env]).merge(OUT_ENV => out, **scratch.to_h, **(port ? { "PORT" => port.to_s } : {}))
         pid = ::Process.spawn(env, RbConfig.ruby, Rails.root.join("script", "command_session").to_s, dir,
           unsetenv_others: true, pgroup: true, chdir: checkout, in: File::NULL,
           out: [ File.join(dir, "supervisor.log"), "a" ], err: [ File.join(dir, "supervisor.log"), "a" ])
@@ -231,22 +236,28 @@ module Orchestrator
       end
 
       # Stops the command's whole process group, if it still runs: SIGTERM,
-      # then SIGKILL to whatever is left after STOP_WAIT_SECONDS. Its checkout
-      # goes; its directory, log and out files stay.
+      # then SIGKILL to whatever is left after STOP_WAIT_SECONDS; then what
+      # it left running outside the group (Leftovers). Its checkout and
+      # scratch folder go; its directory, log and out files stay. Returns
+      # what Leftovers stopped, [{ "pid", "command" }].
       def stop(runtime_root, id)
         dir = session_dir(runtime_root, id)
         pid = File.read(File.join(dir, "pid")).to_i rescue 0
-        if pid.positive? && group_alive?(pid) && Sandbox.allows_signal?(pid)
-          ::Process.kill("TERM", -pid)
-          deadline = monotonic + STOP_WAIT_SECONDS
-          sleep POLL_SECONDS while group_alive?(pid) && monotonic < deadline
-          ::Process.kill("KILL", -pid) if group_alive?(pid)
+        begin
+          if pid.positive? && group_alive?(pid) && Sandbox.allows_signal?(pid)
+            ::Process.kill("TERM", -pid)
+            deadline = monotonic + STOP_WAIT_SECONDS
+            sleep POLL_SECONDS while group_alive?(pid) && monotonic < deadline
+            ::Process.kill("KILL", -pid) if group_alive?(pid)
+          end
+        rescue Errno::ESRCH, Errno::EPERM
+          nil
         end
+        run_id = read_json(File.join(dir, "launch.json"))&.fetch("run_id", nil)
+        stopped = run_id ? Leftovers.stop!(scratch: Scratch.existing(runtime_root, run_id), paths: [ File.join(dir, "checkout") ]) : []
         FileUtils.rm_rf(File.join(dir, "checkout"))
-        nil
-      rescue Errno::ESRCH, Errno::EPERM
-        FileUtils.rm_rf(File.join(dir, "checkout"))
-        nil
+        Scratch.remove(runtime_root, run_id) if run_id
+        stopped
       end
 
       def group_alive?(pid)

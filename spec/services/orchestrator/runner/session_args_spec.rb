@@ -17,6 +17,30 @@ RSpec.describe Orchestrator::Runner::SessionArgs do
     end
   end
 
+  describe "a run's scratch folder" do
+    let(:env) { { "TMPDIR" => "/runtime/scratch/run-1", "PANEYARD_SCRATCH" => "/runtime/scratch/run-1" } }
+
+    it "goes in claude's --settings env and codex's shell_environment_policy.set, for the commands they run" do
+      _command, claude = described_class.build(driver: "claude", root_dir: "/w", mcp_config_path: "/tmp/mcp.json",
+        capability_token: "tok", mcp_url:, model: nil, env:)
+      expect(JSON.parse(claude[claude.index("--settings") + 1])).to eq("env" => env)
+
+      _command, codex = described_class.build(driver: "codex", root_dir: "/w", mcp_config_path: "/tmp/mcp.json",
+        capability_token: "tok", mcp_url:, model: nil, env:)
+      expect(codex.each_cons(2)).to include(
+        [ "-c", 'shell_environment_policy.set={TMPDIR="/runtime/scratch/run-1",PANEYARD_SCRATCH="/runtime/scratch/run-1"}' ]
+      )
+    end
+
+    it "adds nothing without one, as for a lobby" do
+      %w[claude codex].each do |driver|
+        _command, args = described_class.build(driver:, root_dir: "/w", mcp_config_path: "/tmp/mcp.json",
+          capability_token: "tok", mcp_url:, model: nil)
+        expect(args.join(" ")).not_to include("--settings", "shell_environment_policy")
+      end
+    end
+  end
+
   describe "per-run model" do
     it "uses the model the operator picked over the driver default, for every driver" do
       { "claude" => "--model", "codex" => "--model" }.each do |driver, flag|

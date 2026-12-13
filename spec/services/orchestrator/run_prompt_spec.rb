@@ -62,6 +62,13 @@ RSpec.describe Orchestrator::RunPrompt do
     expect(prompt).to include("Only when the operator explicitly asks to end", "job_finished", "A push or merge alone is not permission to end", "or fully pushed", "PR URL", "HTTP 401")
   end
 
+  # 2026-12-12: a finished job's cleanup command waited on a permission
+  # nobody granted until its timeout.
+  it "tells the agent to keep scratch files in $TMPDIR and leave cleaning up to Paneyard" do
+    expect(prompt).to include("Put scratch files in $TMPDIR (your own folder).",
+      "do not delete files or stop servers when you finish.")
+  end
+
   it "is short -- detail belongs in the repo's own files and the tool descriptions" do
     expect(prompt.bytesize - run.task.bytesize).to be < 2_700
   end

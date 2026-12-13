@@ -118,6 +118,26 @@ RSpec.describe Orchestrator::Runner::Command do
     expect(described_class.state(runtime_root, id)["running"]).to be(false)
   end
 
+  it "gives the command its own scratch folder as TMPDIR, and on stop removes it and stops a server it left outside its group" do
+    server = %(#{RbConfig.ruby} -e 'pid = Process.spawn("sleep 300", pgroup: true); Process.detach(pid); File.write("server.pid", pid.to_s)')
+    started = start(%(echo "$TMPDIR"; echo "$PANEYARD_SCRATCH"; touch "$TMPDIR/scratch-file"; #{server}))
+    id = started.fetch("id")
+    scratch = File.realpath(File.join(runtime_root, "scratch", "run-1"))
+    expect(ended(id)).to include("exit" => include("status" => 0), "log_tail" => "#{scratch}\n#{scratch}")
+    expect(File.exist?(File.join(scratch, "scratch-file"))).to be(true)
+    server_pid = File.read(File.join(started.fetch("target_root"), "server.pid")).to_i
+    # The supervisor killed its own group; the server is in another one.
+    expect(alive?(server_pid)).to be(true)
+
+    stopped = described_class.stop(runtime_root, id)
+
+    expect(stopped).to contain_exactly(include("pid" => server_pid, "command" => "sleep 300"))
+    deadline = Time.current + 5
+    sleep 0.05 while alive?(server_pid) && Time.current < deadline
+    expect(alive?(server_pid)).to be(false)
+    expect(File.exist?(scratch)).to be(false)
+  end
+
   it "ends a command at its timeout" do
     started = start("echo started; sleep 300", timeout_seconds: 1)
     state = ended(started.fetch("id"))

@@ -90,6 +90,31 @@ RSpec.describe "a process-backend run's lifecycle", type: :request do
     expect(Orchestrator::RunConcurrency.in_flight).to eq(0)
   end
 
+  it "gives each job its own scratch folder as TMPDIR, stops the server it left running, and removes the folder with the worktree" do
+    run = queue_process("Leave a server running [fake-agent: serve]")
+    other = queue_process("Another job")
+    session = run.live_session
+    scratch = File.realpath(File.join(runner.runtime_root, "scratch", run.run_id))
+    other_scratch = File.realpath(File.join(runner.runtime_root, "scratch", other.run_id))
+    expect(other_scratch).not_to eq(scratch)
+
+    expect(wait_for { transcript(session).include?("left a server running") }).to be(true)
+    server = transcript(session)[/left a server running: pid (\d+), TMPDIR #{Regexp.escape(scratch)}$/, 1].to_i
+    expect(server).to be_positive
+    expect(alive?(server)).to be(true)
+
+    expect(Orchestrator::SessionClose.call(run)).to include(worktree: "removed")
+
+    expect(wait_for { !alive?(server) }).to be(true)
+    # Only the server: the session's own processes are its process group's.
+    expect(session.reload.result).to start_with("Paneyard stopped what the job left running: `").and end_with("(pid #{server}).")
+    expect(session.result.scan("(pid ").size).to eq(1)
+    expect(File.exist?(scratch)).to be(false)
+    # Another job's folder and session are untouched.
+    expect(File.directory?(other_scratch)).to be(true)
+    expect(alive?(other.live_session.pid)).to be(true)
+  end
+
   it "keeps the usage of a session that ends before anything looked at it" do
     run = queue_process("End before the reconciler's next look")
     session = run.live_session
@@ -196,7 +221,12 @@ RSpec.describe "a process-backend run's lifecycle", type: :request do
       server_context: { run_session_id: session.id })
 
     expect(answer.error?).to be(false)
-    expect(JSON.parse(answer.content.first[:text])).to include("behavior" => "deny", "message" => include("operator"))
+    # Denied, but a job whose work is done finishes without the step, and
+    # only one that cannot go on stops and waits.
+    expect(JSON.parse(answer.content.first[:text])).to include("behavior" => "deny", "message" => include(
+      "only the operator can grant this", "Do not wait for an answer", "skip it and carry on to the end", "`job_finished`",
+      "Only if you cannot go on without it, stop here"
+    ))
     expect(session.reload).to have_attributes(status: "blocked", outcome: "blocked")
     expect(run.reload.checkpoints.last).to have_attributes(outcome: "blocked", summary: include("Permission needed", "`Bash`", "rm -rf build"))
     expect(run.status).to eq("awaiting_review")

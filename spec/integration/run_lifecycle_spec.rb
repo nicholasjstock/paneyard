@@ -183,6 +183,24 @@ RSpec.describe "a run's lifecycle", type: :request do
     end
   end
 
+  it "gives the agent its scratch folder as TMPDIR through claude's settings, and stops the server it left on close", :fake_herdr do
+    run = queue_and_launch("Leave a server running [fake-agent: serve]")
+    session = run.live_session
+    scratch = File.realpath(File.join(Orchestrator::Runner.local.runtime_root, "scratch", run.run_id))
+
+    args = fake_herdr.requests_for("agent.start").last.fetch("args")
+    expect(JSON.parse(args[args.index("--settings") + 1])).to eq("env" => { "TMPDIR" => scratch, "PANEYARD_SCRATCH" => scratch })
+    expect(wait_for { fake_herdr.pane("w1:p1")[:transcript].include?("left a server running") }).to be(true)
+    server = fake_herdr.pane("w1:p1")[:transcript][/left a server running: pid (\d+), TMPDIR #{Regexp.escape(scratch)}/, 1].to_i
+    expect(process_alive?(server)).to be(true)
+
+    expect(Orchestrator::SessionClose.call(run)).to include(worktree: "removed")
+
+    expect(wait_for { !process_alive?(server) }).to be(true)
+    expect(session.reload.result).to include("Paneyard stopped what the job left running", "(pid #{server})")
+    expect(File.exist?(scratch)).to be(false)
+  end
+
   it "keeps a worktree with uncommitted work when the session is closed", :fake_herdr do
     run = queue_and_launch("Leave something behind")
     mcp_call("/mcp/run", "report_idle", token: session_token, outcome: "done", summary: "Left a file")
@@ -192,6 +210,12 @@ RSpec.describe "a run's lifecycle", type: :request do
 
     expect(closed[:worktree]).to eq("kept")
     expect(run.reload).to be_kept_worktree
+    # Its scratch folder is kept with it, and goes when the janitor removes it.
+    scratch = File.join(Orchestrator::Runner.local.runtime_root, "scratch", run.run_id)
+    expect(File.directory?(scratch)).to be(true)
+    File.delete(File.join(run.target_root, "notes.md"))
+    expect(Orchestrator::WorktreeJanitor.sweep(workspace)).to eq(1)
+    expect(File.exist?(scratch)).to be(false)
   end
 
   it "fails the run and frees its slot when the CLI dies without reporting", :fake_herdr do

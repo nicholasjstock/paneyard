@@ -21,11 +21,12 @@ RSpec.describe PaneyardSandbox::SmokePlayer do
   let(:said) { [] }
   let(:say) { ->(line) { said << line } }
 
-  def play(steps, refuse: nil)
+  def play(steps, refuse: nil, denial: "Denied.")
     text = "Do the task.\n\n#{described_class.directive(steps)}"
     call = lambda do |tool, **arguments|
       calls << [ tool, arguments ]
       raise "job_finished failed: #{refuse}" if refuse && tool == "job_finished"
+      return { "behavior" => "deny", "message" => denial } if tool == "permission_prompt"
 
       { "ok" => true }
     end
@@ -66,5 +67,28 @@ RSpec.describe PaneyardSandbox::SmokePlayer do
     expect(play([ [ "block" ], [ "finish" ] ])).to eq(:blocked)
     expect(play([ [ "work" ] ])).to eq(:working)
     expect(calls).to be_empty
+  end
+
+  it "asks with permission_prompt, carrying on when an obedient player is told to and stopping otherwise" do
+    ask = [ "ask", "Bash", { "command" => "rm -rf build" } ]
+    carry_on = "Denied for now. Do not wait for an answer: skip it and carry on."
+
+    expect(play([ ask + [ "obey" ], [ "finish" ] ], denial: carry_on)).to eq(:idle)
+    expect(calls.map(&:first)).to eq(%w[permission_prompt job_finished])
+    expect(calls.first.last).to include(tool_name: "Bash", input: { "command" => "rm -rf build" })
+
+    calls.clear
+    expect(play([ ask + [ "obey" ], [ "finish" ] ], denial: "Stop here and end your turn.")).to eq(:idle)
+    expect(play([ ask + [ "stop" ], [ "finish" ] ], denial: carry_on)).to eq(:idle)
+    expect(calls.map(&:first)).to eq(%w[permission_prompt permission_prompt])
+  end
+
+  it "leaves a server running in a process group of its own" do
+    play([ [ "serve", RbConfig.ruby, "-e", "sleep 30" ] ])
+    pid = said.join[/pid (\d+)/, 1].to_i
+
+    expect(Process.getpgid(pid)).to eq(pid)
+  ensure
+    Process.kill("KILL", pid) if pid&.positive?
   end
 end

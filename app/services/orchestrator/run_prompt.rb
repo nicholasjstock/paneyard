@@ -35,6 +35,7 @@ module Orchestrator
       [
         header_section(run),
         changes_section(run),
+        scratch_section,
         reporting_section(session_driver, run:),
         headless_section(run),
         attachments_section(run),
@@ -50,6 +51,7 @@ module Orchestrator
       [
         header_section(run),
         changes_section(run),
+        scratch_section,
         reporting_section(session_driver, run:),
         headless_section(run),
         attachments_section(run),
@@ -141,6 +143,17 @@ module Orchestrator
         (no push needed first): where `#{base}` is checked out (`git worktree list`) and clean, `git -C <there> merge
         #{branch}`; if it is checked out nowhere, `git -C #{repository} fetch . #{branch}:#{base}` fast-forwards it.
         Never switch, reset or stash the operator's checkout at `#{repository}`; if neither works, report `blocked`.
+      SECTION
+    end
+
+    # Every job's own folder (Runner::Scratch is its TMPDIR) and what goes
+    # when it ends (WorktreeJanitor, Runner::Leftovers). Without it an agent
+    # ends its work with a cleanup command, which a headless claude must ask
+    # permission for, and the job then waits on an answer nobody gives.
+    def scratch_section
+      <<~SECTION
+        Put scratch files in $TMPDIR (your own folder). Your worktree, that folder and any server you leave running are
+        removed or stopped for you when the job ends: do not delete files or stop servers when you finish.
       SECTION
     end
 

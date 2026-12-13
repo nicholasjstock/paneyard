@@ -15,7 +15,8 @@ module Orchestrator
   #     sandbox root (herdr picks where the worktree itself goes: the fake herdr
   #     beside the repository, so inside the root too);
   #   - processes: a session pid is only signalled if it is a fake agent, or
-  #     a command session's supervisor whose session is under the root;
+  #     a command session's supervisor whose session is under the root; what a
+  #     job left running only if it carries a scratch folder under the root;
   #   - the process backend (Runner::Process) starts only the fake agent,
   #     never a real claude or codex;
   #   - CLI transcripts: copied only for a worktree under the sandbox root,
@@ -179,6 +180,15 @@ module Orchestrator
         (command.include?("script/command_session") && allows_path?(command.split.last.to_s) && command.split.last.to_s.include?("/"))
     rescue SystemCallError
       false
+    end
+
+    # What a sandbox job left running (Runner::Leftovers), given its
+    # PANEYARD_SCRATCH: a process carrying a scratch folder under the root
+    # was started by one of this sandbox's own jobs, which only it hands out,
+    # whatever command it runs (a real agent's server, with real herdr).
+    # Anything else only as allows_signal? says.
+    def allows_leftover?(pid, scratch)
+      (enabled? && scratch.present? && PaneyardSandbox.inside?(scratch, root)) || allows_signal?(pid)
     end
   end
 end

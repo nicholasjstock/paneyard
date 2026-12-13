@@ -201,8 +201,8 @@ module Orchestrator
       return end!(session, state) unless state["running"]
 
       if overdue?(session)
-        Runner.for(session.run).close_workspace(session.herdr_pane_id)
-        return end!(session, Runner.for(session.run).command_state(session.herdr_pane_id), reason: "timeout")
+        stopped = Runner.for(session.run).close_workspace(session.herdr_pane_id)
+        return end!(session, Runner.for(session.run).command_state(session.herdr_pane_id), reason: "timeout", stopped:)
       end
       session.update!(agent_status: "running", last_seen_at: Time.current)
       session
@@ -230,9 +230,9 @@ module Orchestrator
       session = run.live_session
       raise ArgumentError, "Run #{run.run_id} has no live command session" unless session
 
-      Runner.for(run).close_workspace(session.herdr_pane_id) if session.herdr_pane_id.present?
+      stopped = Runner.for(run).close_workspace(session.herdr_pane_id) if session.herdr_pane_id.present?
       state = session.herdr_pane_id.present? ? Runner.for(run).command_state(session.herdr_pane_id) : nil
-      end!(session, state, reason: "stopped")
+      end!(session, state, reason: "stopped", stopped:)
       run.with_lock { run.update!(status: "stopped", stopped_at: Time.current, stop_reason: reason) if run.active? }
       RunDispatchJob.perform_later
       run
@@ -242,17 +242,19 @@ module Orchestrator
     # command that was neither stopped nor timed out), a one-line result and
     # its log's tail as last_screen. The id stays, so its log and out files
     # remain readable through get_run.
-    def end!(session, state, reason: nil, result: nil)
+    def end!(session, state, reason: nil, result: nil, stopped: nil)
       exit = state&.fetch("exit", nil) || {}
       reason ||= exit["reason"] || "lost"
       status = exit["status"]
       outcome = reason == "exited" && status == 0 ? "done" : "failed"
-      # Its checkout goes, and whatever it left in its group is killed
-      # (again, after a stop: it is idempotent).
-      Runner.for(session.run).close_workspace(session.herdr_pane_id) if session.herdr_pane_id.present?
+      # Its checkout and scratch folder go, and whatever it left running is
+      # stopped (again, after a stop: it is idempotent), and said.
+      if session.herdr_pane_id.present?
+        stopped = Array(stopped) + Array(Runner.for(session.run).close_workspace(session.herdr_pane_id))
+      end
       session.update!(status: outcome, outcome:, exit_status: status, ended_at: Time.current, agent_status: "ended",
         last_screen: state&.fetch("log_tail", nil).presence || session.last_screen,
-        result: result || describe(reason, status, exit["signal"], session.run))
+        result: RunSessionRunner.with_leftovers(result || describe(reason, status, exit["signal"], session.run), stopped))
       session
     rescue Runner::Error => error
       session.update!(status: "failed", outcome: "failed", ended_at: Time.current, agent_status: "ended",

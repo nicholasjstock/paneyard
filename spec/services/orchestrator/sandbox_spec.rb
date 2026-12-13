@@ -192,6 +192,22 @@ RSpec.describe Orchestrator::Sandbox do
     end
   end
 
+  it "lets Leftovers stop a process carrying a scratch folder under the root, whatever it runs, with real herdr too" do
+    sandbox_on!
+    ENV["PANEYARD_SANDBOX_REAL_HERDR"] = "1"
+    pid = Process.spawn("sleep", "30", pgroup: true)
+
+    expect(described_class.allows_leftover?(pid, File.join(sandbox_root, "run_sessions", "scratch", "r1"))).to be(true)
+    expect(described_class.allows_leftover?(pid, File.join(Dir.tmpdir, "elsewhere", "scratch", "r1"))).to be(false)
+    expect(described_class.allows_leftover?(pid, nil)).to be(false)
+  ensure
+    ENV.delete("PANEYARD_SANDBOX_REAL_HERDR")
+    if pid
+      Process.kill("KILL", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
+  end
+
   it "refuses a network push destination before contacting it during finalization" do
     repository = create_source_checkout
     worktree = File.join(File.dirname(repository), "run")
