@@ -42,9 +42,10 @@ module Orchestrator
         # could not; "herdr_sessions" is headless runs (HerdrSessions),
         # "shared_herdr_sessions" headless runs sharing one named session,
         # "process_backend" sessions without herdr (Runner::Process),
-        # "command_sessions" commands without an agent (Runner::Command).
+        # "command_sessions" commands without an agent (Runner::Command),
+        # "brief_files" queue_run's files (write_brief_files).
         answer = { "hostname" => Socket.gethostname, "runtime_root" => runtime_root,
-          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend command_sessions] }
+          "capabilities" => %w[herdr_sessions shared_herdr_sessions local_handoff process_backend command_sessions brief_files] }
         herdr ? answer.merge("herdr" => HerdrPresence.status) : answer
       end
 
@@ -416,6 +417,12 @@ module Orchestrator
       # [{ "pid", "command" }].
       def stop_leftovers(run_id:, paths: [], pid: nil)
         Leftovers.stop!(scratch: Scratch.existing(runtime_root, run_id), paths:, spare_group: pid)
+      end
+
+      # Writes a job's brief files into its scratch folder, before its
+      # session starts, and returns the folder's path (Runner::Scratch).
+      def write_brief_files(run_id:, files:)
+        Scratch.write_brief(runtime_root, run_id, files)
       end
 
       # Removes a job's scratch folder (Runner::Scratch), once its worktree

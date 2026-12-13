@@ -14,6 +14,7 @@ Everything here is opt-in, per run, and only through `/mcp/admin`. Without it a 
 | `artifacts` | worktree-relative paths or globs | `local_handoff` only. Saved when the job finishes, whether git ignores them or not. |
 | `successors` | 0–10 | `local_handoff` only. How many follow-up jobs the session may queue, as a chain. |
 | `timeoutMinutes` | 1–10080 | Ends the session as failed if it still holds its slot this long after starting. Headless jobs default to 240. |
+| `files` | `{ "name": "text" }` | Long material the job is given as files: see **Brief files** below. Not opt-in authority: any caller may give them. |
 | `clientKey` | text, up to 200 characters | Your own name for the job, unique in the workspace. A second `queue_run` with the same one queues nothing and answers with the run the first made, plus `duplicate: true`: a call whose answer was lost can simply be sent again. Not opt-in authority: any caller may give one. |
 | `herdrSession` | a name: `[a-z][a-z0-9-]{0,39}`, not `default`, not starting `pyd-` | `headless` only. Runs the job in that named herdr session, shared with other headless jobs, instead of one of its own. See [Sharing one herdr session](#sharing-one-herdr-session). |
 
@@ -29,6 +30,23 @@ A run session calling `queue_run` over `/mcp/run` cannot set `mode` or `finishPo
 
 The effective configuration is stored on the run (`runs.execution_mode`, `runs.finish_policy`, `runs.job_config`). `get_run` shows it as `mode`, `finishPolicy` and `jobConfig`, and every prompt of the run is built from it: the first launch, a reopen, a resumed conversation. `get_run`'s `promptPath` is the prompt file the latest session was given, on its runner.
 
+## Brief files
+
+`instructions` stops at 20,000 characters. For more (the briefs, reports and conflict output of several pieces of work a job has to combine), pass `files`:
+
+```json
+"files": { "brief.md": "…", "inputs/run-146.md": "…" }
+```
+
+- A name is a relative file name of letters, digits, `.`, `-` and `_`, with at most one directory level. No `..`, no absolute paths, nothing starting with a dot.
+- Text only (valid UTF-8). At most 50 files, 200,000 characters each and 1,000,000 in all. A call past a limit is refused with the number and the limit, and queues nothing.
+- Before each of the job's sessions starts, Paneyard writes them into `brief/` inside the job's scratch folder, replacing what was there. They are never in the worktree, so they cannot be committed, and they are removed with the scratch folder.
+- The prompt's **Instructions from the caller** section gets one line naming the folder's absolute path and each file with its size in bytes. The session also has the path as `PANEYARD_BRIEF_DIR`.
+- They work on the herdr and process backends, on any runner (an older remote runner fails the launch, saying so). A local handoff's successor gets the same files. A command session takes none.
+- `queue_run` answers with each file's name and size, and so does `get_run` as `files`; neither returns the contents.
+
+To tell whether a Paneyard takes files, look for `files` in `queue_run`'s input schema from `tools/list`.
+
 ## What the prompt contains, and what a caller can change
 
 Paneyard writes the prompt (`Orchestrator::RunPrompt`). A caller changes it only in these ways:
@@ -42,7 +60,7 @@ Paneyard writes the prompt (`Orchestrator::RunPrompt`). A caller changes it only
   - `local_handoff`: `report_idle` for progress, without waiting for an answer. End the job yourself with `job_finished` (`outcome` `done`, `failed` or `blocked`). This section names the run's artifacts and its successor budget.
 - **Headless note.** Added by `mode: headless`: nobody is watching, the operator may attach, don't wait on interactive prompts.
 - **Attachments**, then **Reopened** (on a fresh restart of a reopened run). Not adjustable.
-- **Instructions from the caller.** Set by `instructions`, verbatim, prefixed with a line saying they cannot override the rules above.
+- **Instructions from the caller.** Set by `instructions`, verbatim, prefixed with a line saying they cannot override the rules above; a job with `files` gets the line naming them there too.
 - **Task.** Set by `task`.
 
 ## Headless: a named herdr session you can attach to

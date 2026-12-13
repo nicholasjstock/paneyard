@@ -16,6 +16,9 @@ module Orchestrator
     module Scratch
       DIR = "scratch".freeze
       ENV_NAME = "PANEYARD_SCRATCH".freeze
+      # The job's brief files (queue_run's files), in its scratch folder.
+      BRIEF_DIR = "brief".freeze
+      BRIEF_ENV_NAME = "PANEYARD_BRIEF_DIR".freeze
 
       module_function
 
@@ -41,8 +44,28 @@ module Orchestrator
         nil
       end
 
-      def env(dir)
-        { "TMPDIR" => dir, ENV_NAME => dir }
+      # Writes { name => content } as the job's brief folder, replacing what
+      # was there (rm_rf removes a link left in its place, not its target),
+      # and returns its path. The names were checked when the run was queued
+      # (Orchestrator::BriefFiles); one that would leave the folder is refused
+      # here too.
+      def write_brief(runtime_root, run_id, files)
+        dir = File.join(create!(runtime_root, run_id), BRIEF_DIR)
+        FileUtils.rm_rf(dir)
+        Dir.mkdir(dir, 0o700)
+        files.each do |name, content|
+          path = File.expand_path(name.to_s, dir)
+          raise Error, "brief file #{name.to_s.inspect} is outside the brief folder" unless path.start_with?("#{dir}/")
+
+          FileUtils.mkdir_p(File.dirname(path))
+          File.binwrite(path, content)
+        end
+        dir
+      end
+
+      # brief_dir: what write_brief returned, for a job with brief files.
+      def env(dir, brief_dir: nil)
+        { "TMPDIR" => dir, ENV_NAME => dir, BRIEF_ENV_NAME => brief_dir }.compact
       end
     end
   end

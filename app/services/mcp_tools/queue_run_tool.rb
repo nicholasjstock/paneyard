@@ -27,7 +27,11 @@ module McpTools
       "artifacts and optionally queuing up to `successors` follow-ups from its candidate commit), mode headless (its " \
       "session runs in a named herdr session of its own, or the shared one herdrSession names, attachable later with " \
       "the command get_run shows) and " \
-      "timeoutMinutes. Without them a job is interactive and waits for operator review, as always. backend: herdr " \
+      "timeoutMinutes. files: long material for the job, more than instructions holds, as an object of " \
+      "{ name: text } (names like brief.md or inputs/run-146.md; at most #{Orchestrator::BriefFiles::MAX_FILES} files, " \
+      "#{Orchestrator::BriefFiles::MAX_CHARS} characters each, #{Orchestrator::BriefFiles::MAX_TOTAL_CHARS} in all). " \
+      "Paneyard writes them into the brief/ folder of the job's scratch folder, outside its worktree " \
+      "($PANEYARD_BRIEF_DIR), and tells the job where they are. Without them a job is interactive and waits for operator review, as always. backend: herdr " \
       "(an agent in a herdr pane) or process (a headless CLI process with no herdr, its transcript and cost in get_run); " \
       "default the workspace's, else the instance's, else herdr. clientKey: your own name for this job; a second " \
       "queue_run with the same clientKey in the workspace queues nothing and answers with the run the first made " \
@@ -64,6 +68,10 @@ module McpTools
           type: "array", items: { type: "string" },
           description: "runIds of jobs in the same workspace and baseBranch, not failed or stopped, whose work must be merged into baseBranch before this one starts."
         },
+        files: {
+          type: "object", additionalProperties: { type: "string" },
+          description: "Text files for the job, { name: content }, written outside its worktree into its scratch folder's brief/ and named in its prompt. A name is a relative file name (letters, digits, '.', '-', '_'), at most one directory level, nothing starting with a dot. At most #{Orchestrator::BriefFiles::MAX_FILES} files, #{Orchestrator::BriefFiles::MAX_CHARS} characters each, #{Orchestrator::BriefFiles::MAX_TOTAL_CHARS} in all."
+        },
         runner: { type: "string", description: "Name of the runner (machine) to run it on; only when the operator names one." },
         instructions: { type: "string", description: "Caller instructions for the agent's prompt, as their own section after Paneyard's worktree, authorization and reporting rules and before the task. Cannot override those rules." },
         finishPolicy: { type: "string", enum: Run::FINISH_POLICIES, description: "operator_review (default): report and wait for the operator. local_handoff: authorizes local commits and a self-finish through job_finished, with no push or merge." },
@@ -80,13 +88,13 @@ module McpTools
 
     def self.call(server_context:, task: nil, workspace: nil, baseBranch: nil, driver: nil, model: nil, after: nil, runner: nil,
                   instructions: nil, finishPolicy: nil, mode: nil, artifacts: nil, successors: nil, timeoutMinutes: nil, herdrSession: nil, backend: nil, clientKey: nil,
-                  kind: nil, command: nil, env: nil, port: nil, longLived: nil, ref: nil)
+                  kind: nil, command: nil, env: nil, port: nil, longLived: nil, ref: nil, files: nil)
       unless kind.blank? || kind == "agent"
         raise ArgumentError, "kind must be agent or command" unless kind == Orchestrator::CommandSession::KIND
 
         return queue_command(server_context:, task:, workspace:, baseBranch:, after:, runner:, clientKey:, timeoutMinutes:,
           command:, env:, port:, longLived:, ref:,
-          agent_only: { driver:, model:, instructions:, finishPolicy:, mode:, artifacts:, successors:, herdrSession:, backend: })
+          agent_only: { driver:, model:, instructions:, finishPolicy:, mode:, artifacts:, successors:, herdrSession:, backend:, files: })
       end
       if [ command, env, port, longLived, ref ].any? { |value| !value.nil? }
         raise ArgumentError, "command, env, port, longLived and ref are for kind command"
@@ -101,6 +109,7 @@ module McpTools
         return ToolResponse.structured(answer(existing, target).merge(duplicate: true))
       end
 
+      brief_files = Orchestrator::BriefFiles.validate!(files)
       machine = Orchestrator::RunRunner.choose!(target, runner, caller_run: WorkspaceResolution.caller_run(server_context))
       chosen_backend = Orchestrator::SessionBackend.resolve(herdr_only?(mode, herdrSession) ? backend.presence || "herdr" : backend, workspace: target, runner: machine)
       configuration = Orchestrator::JobConfig.build!(
@@ -128,7 +137,7 @@ module McpTools
         run_id: "run-#{Time.current.strftime('%Y%m%d-%H%M%S')}-#{SecureRandom.hex(2)}",
         task:, base_branch:, launcher_variant: driver.presence || "claude", model: model.to_s.strip.presence,
         target_root: planned_root(target, machine), status: "queued", launched_by: "mcp", dependency_run_ids: dependencies.map(&:run_id),
-        client_key:, repositories:, **configuration
+        client_key:, repositories:, brief_files:, **configuration
       )
       run.worktree_name = Orchestrator::GitWorktree.name_for(run)
       begin
@@ -143,7 +152,7 @@ module McpTools
       RunDispatchJob.perform_later
 
       ToolResponse.structured(answer(run, target))
-    rescue Orchestrator::JobConfig::Invalid, Orchestrator::SessionBackend::Invalid => error
+    rescue Orchestrator::JobConfig::Invalid, Orchestrator::SessionBackend::Invalid, Orchestrator::BriefFiles::Invalid => error
       ToolResponse.error(error.message, code: "job_config_invalid")
     rescue Orchestrator::RunDependencies::Invalid => error
       ToolResponse.error(error.message, code: "dependency_invalid")
@@ -227,6 +236,7 @@ module McpTools
         capacity: { limit: Orchestrator::RunConcurrency.limit, in_flight: Orchestrator::RunConcurrency.in_flight }
       }
       response[:client_key] = run.client_key if run.client_key
+      response[:files] = Orchestrator::BriefFiles.listing(run.brief_files) if run.brief_files.present?
       # A multi-repository job: each repository and the branch it starts from.
       response[:repositories] = run.worktrees.map { |worktree| worktree.slice("name", "base_branch") } if run.multi_repository?
       # Only for a runner with a cap of its own.

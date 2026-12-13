@@ -56,15 +56,18 @@ module Orchestrator
         runner = runner_for(session)
         require_headless_support!(runner, run) if run.headless?
         require_process_support!(runner, run) if run.process_backend?
+        require_brief_support!(runner, run) if run.brief_files.present?
         # herdr makes the worktree and its workspace in one call; both are
         # recorded before anything else, so a launch that fails -- or a worker
         # that dies mid-launch -- still leaves a pane to read, a workspace to
         # close, and a worktree the janitor knows belongs to this run.
         GitWorktree.provision!(run, session:)
-        plan = reopening ? SessionReopen.launch_plan(run, previous: reopening, previous_root:) : {}
+        # Written before anything can read them, and named in the prompt.
+        brief_dir = runner.write_brief_files(run_id: run.run_id, files: run.brief_files) if run.brief_files.present?
+        plan = reopening ? SessionReopen.launch_plan(run, previous: reopening, previous_root:, brief_dir:) : {}
         resume = plan[:resume]
         spec = session_spec(run:, session:, capability_token:, resume_session_id: resume&.fetch(:session_id),
-          prompt: resume&.fetch(:prompt) || plan[:prompt])
+          prompt: resume&.fetch(:prompt) || plan[:prompt], brief_dir:)
 
         # The workspace's layout: the agent pane plus whatever tabs and splits
         # the workspace is configured with (none, by default). Only the agent
@@ -131,6 +134,13 @@ module Orchestrator
         "(herdrSession #{run.shared_herdr_session}); update Paneyard there, or queue the run without herdrSession"
     end
 
+    def require_brief_support!(runner, run)
+      return if Array(runner.ping["capabilities"]).include?("brief_files")
+
+      raise Runner::LaunchError, "runner #{run.runner.name} does not support brief files (queue_run's files); " \
+        "update Paneyard there"
+    end
+
     def require_process_support!(runner, run)
       return if Array(runner.ping["capabilities"]).include?("process_backend")
 
@@ -164,7 +174,7 @@ module Orchestrator
     # MCP endpoint, prompt and layout resolved here. No environment: the
     # session's identity is its capability, which the runner puts in the
     # CLI's own config (Runner::SessionArgs).
-    def session_spec(run:, session:, capability_token:, resume_session_id: nil, prompt: nil)
+    def session_spec(run:, session:, capability_token:, resume_session_id: nil, prompt: nil, brief_dir: nil)
       {
         run_id: run.run_id,
         label: run.worktree_name.presence || run.run_id,
@@ -173,7 +183,7 @@ module Orchestrator
         cwd: run.job_root,
         capability_token:,
         resume_session_id:,
-        prompt: prompt || RunPrompt.compose(run:, session_driver: run.launcher_variant),
+        prompt: prompt || RunPrompt.compose(run:, session_driver: run.launcher_variant, brief_dir:),
         mcp_url: mcp_url(run.runner),
         layout: WorkspaceLayout.for(run.workspace),
         herdr_workspace_id: session.herdr_workspace_id,
@@ -183,7 +193,9 @@ module Orchestrator
         # otherwise, so an interactive spec is what it always was.
         **(session.herdr_session.present? ? { herdr_session: session.herdr_session } : {}),
         # Likewise the process backend (Runner::Process), only when chosen.
-        **(run.process_backend? ? { backend: run.backend } : {})
+        **(run.process_backend? ? { backend: run.backend } : {}),
+        # And a job with brief files: their folder, for PANEYARD_BRIEF_DIR.
+        **(brief_dir ? { brief_dir: } : {})
       }
     end
 

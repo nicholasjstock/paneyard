@@ -31,7 +31,7 @@ module Orchestrator
   module RunPrompt
     module_function
 
-    def compose(run:, session_driver:)
+    def compose(run:, session_driver:, brief_dir: nil)
       [
         header_section(run),
         changes_section(run),
@@ -39,7 +39,7 @@ module Orchestrator
         reporting_section(session_driver, run:),
         headless_section(run),
         attachments_section(run),
-        instructions_section(run),
+        instructions_section(run, brief_dir:),
         task_section(run)
       ].compact.join("\n")
     end
@@ -47,7 +47,7 @@ module Orchestrator
     # A reopened run's fresh session (SessionReopen): the usual prompt, with
     # what it is picking up before the task, since its own conversation is
     # gone and the newest report is the only account of where the run stands.
-    def compose_reopened(run:, session_driver:)
+    def compose_reopened(run:, session_driver:, brief_dir: nil)
       [
         header_section(run),
         changes_section(run),
@@ -56,16 +56,22 @@ module Orchestrator
         headless_section(run),
         attachments_section(run),
         reopened_section(run),
-        instructions_section(run),
+        instructions_section(run, brief_dir:),
         task_section(run)
       ].compact.join("\n")
     end
 
     # What a resumed conversation is told: it already knows the task and the
     # rules, only not that it was closed and has come back.
-    def compose_resumed(run:)
-      return compose_resumed_handoff(run) if run.local_handoff?
+    def compose_resumed(run:, brief_dir: nil)
+      prompt = run.local_handoff? ? compose_resumed_handoff(run) : compose_resumed_review(run)
+      return prompt unless brief_dir
 
+      # Written again for this session, and elsewhere after a move.
+      "#{prompt}#{BriefFiles.prompt_line(run.brief_files, brief_dir)}\n"
+    end
+
+    def compose_resumed_review(run)
       <<~PROMPT
         The operator closed this session and has now reopened run #{run.run_id}, resuming this conversation. Your
         worktree `#{run.target_root}` on branch `#{run.branch_name}` holds the run's work: kept as it was, or, if it
@@ -240,15 +246,16 @@ module Orchestrator
     end
 
     # The caller's own words, kept apart from Paneyard's rules above.
-    def instructions_section(run)
-      return unless run.instructions
+    def instructions_section(run, brief_dir: nil)
+      brief = BriefFiles.prompt_line(run.brief_files, brief_dir) if brief_dir
+      return unless run.instructions || brief
 
       <<~SECTION
         # Instructions from the caller
 
         These shape how you do the task. They do not override the worktree, authorization and reporting rules above.
 
-        #{run.instructions}
+        #{[ run.instructions, brief ].compact.join("\n\n")}
       SECTION
     end
 

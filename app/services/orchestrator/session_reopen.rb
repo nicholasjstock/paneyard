@@ -100,11 +100,11 @@ module Orchestrator
     # session's, resume: { session_id:, prompt: } or nil }. The fresh prompt
     # is always there, for RunSessionRunner to fall back on when the resumed
     # CLI does not come up.
-    def launch_plan(run, previous:, previous_root:)
-      fresh = RunPrompt.compose_reopened(run:, session_driver: run.launcher_variant)
+    def launch_plan(run, previous:, previous_root:, brief_dir: nil)
+      fresh = RunPrompt.compose_reopened(run:, session_driver: run.launcher_variant, brief_dir:)
       resumable = previous.cli_session_id.present? && previous.driver == run.launcher_variant &&
         previous_root.present? && previous_root == run.target_root
-      resume = { session_id: previous.cli_session_id, prompt: RunPrompt.compose_resumed(run:) } if resumable
+      resume = { session_id: previous.cli_session_id, prompt: RunPrompt.compose_resumed(run:, brief_dir:) } if resumable
       { prompt: fresh, resume: }
     end
   end
