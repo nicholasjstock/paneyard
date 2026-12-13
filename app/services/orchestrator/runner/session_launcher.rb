@@ -158,8 +158,13 @@ module Orchestrator
       # safe here: the screen proves the CLI ran and stopped at that prompt,
       # and it starts again only after Escape has ended it and the pane is
       # back at an idle shell prompt.
-      def launch(spec, pane_id:, mcp_config_path:)
-        kind, args = command(spec, mcp_config_path)
+      #
+      # A run's agent (not a lobby, which is the operator's own) gets its
+      # job's scratch folder (Scratch) as TMPDIR through its CLI's config,
+      # since a herdr pane takes no environment from Paneyard.
+      def launch(spec, pane_id:, mcp_config_path:, runtime_root: nil)
+        scratch = Scratch.create!(runtime_root, spec.fetch(:run_id)) if runtime_root && spec.fetch(:mcp_endpoint, "run") == "run"
+        kind, args = command(spec, mcp_config_path, scratch:)
         trust_folder!(spec.fetch(:driver), spec.fetch(:cwd))
         lost_prompts = []
         config_retried = false
@@ -314,11 +319,12 @@ module Orchestrator
         Rails.logger.warn("[SessionLauncher] could not mark #{dir} as trusted for #{driver}: #{error.message}")
       end
 
-      def command(spec, mcp_config_path)
+      def command(spec, mcp_config_path, scratch: nil)
         SessionArgs.build(
           driver: spec.fetch(:driver), root_dir: spec.fetch(:cwd), mcp_config_path:,
           capability_token: spec[:capability_token], mcp_url: spec.fetch(:mcp_url),
-          model: spec.fetch(:model), resume_session_id: spec[:resume_session_id], mcp_endpoint: spec.fetch(:mcp_endpoint, "run")
+          model: spec.fetch(:model), resume_session_id: spec[:resume_session_id], mcp_endpoint: spec.fetch(:mcp_endpoint, "run"),
+          env: scratch ? Scratch.env(scratch) : {}
         )
       end
 

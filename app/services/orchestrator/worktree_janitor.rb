@@ -37,7 +37,8 @@ module Orchestrator
         repository_path = workspace.checkout_path(runner)
         next 0 if repository_path.nil? || !Sandbox.allows_path?(repository_path)
 
-        worktrees = runs.map { |run| { "path" => run.target_root, "base_branch" => run.base_branch } }
+        # run_id: the runner removes the run's scratch folder with it.
+        worktrees = runs.map { |run| { "path" => run.target_root, "base_branch" => run.base_branch, "run_id" => run.run_id } }
         Runner.for(runner).reclaim_worktrees(repository_path:, worktrees:)
       rescue Runner::Error => error
         Rails.logger.warn("WorktreeJanitor: #{workspace.name} on #{runner.name}: #{error.message}")
@@ -113,12 +114,23 @@ module Orchestrator
         options[:saved] = Array(handoff["artifacts"]).to_h { |artifact| [ artifact.fetch("path"), artifact.fetch("sha256") ] }
       end
       released = Runner.for(run).release_worktree(**options)
-      return released unless run.multi_repository?
-
       # A multi-repository job's others, each by the same rule against its
       # own base (and, finishing a local handoff, its own candidate). All of
       # them are tried; it was released only if every one went.
-      run.extra_worktrees.map { |worktree| release_extra!(run, worktree, finalizing:, handoff:) }.all? && released
+      if run.multi_repository?
+        released = run.extra_worktrees.map { |worktree| release_extra!(run, worktree, finalizing:, handoff:) }.all? && released
+      end
+      remove_scratch(run) if released
+      released
+    end
+
+    # The run's scratch folder (Runner::Scratch) goes with its worktree, and
+    # is kept as long as a kept worktree is. Best effort: a runner too old to
+    # know the call keeps it.
+    def remove_scratch(run)
+      Runner.for(run).remove_scratch(run_id: run.run_id)
+    rescue Runner::Error => error
+      Rails.logger.warn("WorktreeJanitor: scratch folder of #{run.run_id}: #{error.message}")
     end
 
     def release_extra!(run, worktree, finalizing:, handoff:)

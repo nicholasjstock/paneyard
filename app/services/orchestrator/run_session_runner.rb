@@ -94,9 +94,11 @@ module Orchestrator
         # the pane first.
         screen = keep_last_screen!(session)
         close_herdr_workspace(session)
+        stopped = stop_leftovers!(session)
         keep_transcripts!(session)
         session.update!(
-          status: "failed", outcome: "failed", result: launch_failure_result(error, session, launch_failure_screen(screen)),
+          status: "failed", outcome: "failed",
+          result: with_leftovers(launch_failure_result(error, session, launch_failure_screen(screen)), stopped),
           ended_at: Time.current,
           **(error.respond_to?(:lost_prompts) ? { lost_prompts: error.lost_prompts } : {})
         )
@@ -380,13 +382,16 @@ module Orchestrator
       kill_process(session)
       keep_usage!(session)
       close_herdr_workspace(session) if close_workspace
+      # Before the worktree is released: a server left writing in it would
+      # keep it.
+      stopped = stop_leftovers!(session)
       keep_transcripts!(session)
       # ended_at is what actually frees the slot; status is only descriptive,
       # and must not be left at a live-looking value like "blocked" (which
       # means "waiting at a question", not "gave up and handed the run back").
       session.update!(
         status: outcome == "done" ? "done" : "failed",
-        outcome:, result:, ended_at: Time.current, herdr_pane_id: nil
+        outcome:, result: with_leftovers(result, stopped), ended_at: Time.current, herdr_pane_id: nil
       )
       notify(session, outcome:)
       session
@@ -396,6 +401,27 @@ module Orchestrator
       return if session.pid.blank? || session.pid.to_i <= 0
 
       runner_for(session).terminate(session.pid)
+    end
+
+    # Once its CLI is stopped, has the runner stop whatever the job left
+    # running (Runner::Leftovers: a server, a background test run, started
+    # from the agent's shell outside its CLI's process group). Returns what
+    # it stopped, for the session's result to say. Best effort, like
+    # keep_last_screen!: a runner too old to know the call stops nothing.
+    def stop_leftovers!(session)
+      run = session.run
+      Array(runner_for(session).stop_leftovers(run_id: run.run_id, paths: [ run.job_root ].compact_blank, pid: session.pid))
+    rescue StandardError => error
+      Rails.logger.warn("[RunSessionRunner] could not stop what run #{session.run.run_id} left running: #{error.message}")
+      []
+    end
+
+    # `result` with a line saying what Paneyard stopped, if anything.
+    def with_leftovers(result, stopped)
+      return result if stopped.blank?
+
+      listed = stopped.map { |process| "`#{process['command'].to_s.truncate(80)}` (pid #{process['pid']})" }.join(", ")
+      [ result.presence, "Paneyard stopped what the job left running: #{listed}." ].compact.join("\n\n")
     end
 
     def process_alive?(session)
@@ -428,6 +454,8 @@ module Orchestrator
       )
       kill_process(session)
       close_herdr_workspace(session)
+      stopped = stop_leftovers!(session)
+      session.update!(result: with_leftovers(session.result, stopped)) if stopped.any?
       keep_transcripts!(session)
       session
     end

@@ -21,6 +21,10 @@ module FakeHerdr
   #   crash                    exit without reporting (RunSessionReconcileJob's case)
   #   manual                   go idle without reporting; the caller reports itself
   #   working                  stay "working" without reporting, as a CLI mid-task
+  #   serve                    leave a "server" running in a process group of its
+  #                            own (outside the CLI's), with the environment the
+  #                            CLI gives its commands (claude's --settings env),
+  #                            then report done: what Runner::Leftovers stops
   #   approval                 stop at a permission/approval prompt: herdr's
   #                            agent_status `blocked`. The next input it gets
   #                            answers that prompt instead of reaching the agent
@@ -74,7 +78,7 @@ module FakeHerdr
     DIRECTIVE = /\[fake-agent:\s*([a-z]+)\]/
     UNSUBMITTED = /\[fake-agent-prompt:\s*unsubmitted\]/
     LOST = /\[fake-agent-prompt:\s*lost(-once)?\]/
-    MODES = %w[done blocked failed dirty crash manual working approval].freeze
+    MODES = %w[done blocked failed dirty serve crash manual working approval].freeze
 
     def initialize(argv: ARGV, env: ENV, input: $stdin, output: $stdout)
       @argv = argv
@@ -189,6 +193,9 @@ module FakeHerdr
       when "dirty"
         File.write("FAKE_AGENT_CHANGES.md", "Left uncommitted by the fake agent.\n")
         report("done")
+      when "serve"
+        say(leave_server)
+        report("done")
       when "crash"
         say("fake agent crashing without reporting")
         exit 3
@@ -274,6 +281,9 @@ module FakeHerdr
       when "dirty"
         File.write("FAKE_AGENT_CHANGES.md", "Left uncommitted by the fake agent.\n")
         stream_report("done", claude:)
+      when "serve"
+        stream_say(leave_server, claude:)
+        stream_report("done", claude:)
       when "crash"
         stream_say("fake agent crashing without reporting", claude:)
         exit 3
@@ -339,6 +349,27 @@ module FakeHerdr
       else
         emit("type" => "turn.completed", "usage" => { "input_tokens" => 1000, "cached_input_tokens" => 100, "output_tokens" => 200 })
       end
+    end
+
+    # A process like a dev server an agent's shell started in the
+    # background and never stopped: in a process group of its own, in the
+    # worktree, with the environment a command of the CLI's gets. Its
+    # command names fake_agent, so a sandbox may signal it.
+    def leave_server
+      env = command_env
+      pid = Process.spawn(env, RbConfig.ruby, "-e", "sleep", "fake_agent-server", pgroup: true,
+        in: File::NULL, out: File::NULL, err: File::NULL)
+      Process.detach(pid)
+      "fake agent left a server running: pid #{pid}, TMPDIR #{env['TMPDIR'] || @env['TMPDIR']}"
+    end
+
+    # What claude adds to its commands' environment: its --settings `env`.
+    def command_env
+      index = @argv.index("--settings")
+      settings = index ? JSON.parse(@argv[index + 1].to_s) : {}
+      settings.is_a?(Hash) ? settings.fetch("env", {}).to_h { |key, value| [ key.to_s, value.to_s ] } : {}
+    rescue JSON::ParserError
+      {}
     end
 
     def emit(event)

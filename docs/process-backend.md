@@ -108,6 +108,31 @@ own (`codex exec resume --help`, codex 0.171). The session lasts until it is
 stopped; a first turn that never starts a thread (a resume of a conversation
 codex does not have) ends it, so the launch fails over to a fresh start.
 
+**Its scratch folder** (`Runner::Scratch`, `<runtime root>/scratch/<run id>`,
+a realpath) is the CLI's `TMPDIR` and `PANEYARD_SCRATCH`, set in the
+supervisor's environment, so every command the agent runs inherits it. It is
+the job's alone, and goes with the worktree: removed when `WorktreeJanitor`
+removes it, kept while a kept worktree is. (A herdr-backend session gets the
+same folder through its CLI's config, claude's `--settings` `env` or codex's
+`shell_environment_policy.set`; a command session's goes with its checkout.)
+
+**When the session ends** (closed, finished, timed out, its process lost or
+its launch failed), `RunSessionRunner.finish!` has the runner stop what the
+job left running, `stop_leftovers` (`Runner::Leftovers`): the session's own
+process group is already stopped, but a server the agent's shell started with
+`nohup`, `setsid` or its own process group is not in it. A process is the
+job's when it is this user's and carries the job's `PANEYARD_SCRATCH`, or its
+working directory is in the scratch folder, or it has no terminal and its
+working directory is in the job's worktree; never this process or its
+ancestors, so another job's processes and the operator's own (a shell in a
+terminal) are left alone. SIGTERM, then SIGKILL after five seconds; what was
+stopped is added to the session's result. Linux reads `/proc`; macOS uses
+`ps -E` and `lsof`.
+
+The prompt tells the agent to put scratch files in `$TMPDIR` and leave the
+cleanup to Paneyard, since a cleanup command at the end of a job (`kill ...;
+rm -rf ...`) is exactly what still asks for permission in bypass mode.
+
 **After a restart** nothing needs reattaching: the session's process was
 never Paneyard's child in any way that matters (its own process group,
 stdin from a pipe its supervisor holds, output to files). `RunSessionReconcileJob`
@@ -158,7 +183,14 @@ full-access flags the herdr backend uses (`bypassPermissions`,
   capability. It records a `blocked` report with the tool and its input (so the
   operator is notified and sees the question with the run's other reports),
   and answers claude `{"behavior": "deny"}` with a message telling the agent
-  to stop and wait. Paneyard never allows: granting a permission is the
+  not to wait: if its task can be completed without the step (a cleanup never
+  needs to happen, see above), it skips it and finishes as it would have --
+  reports its result, and calls `job_finished` if the job ends itself; only an
+  agent that cannot go on without it stops and waits for the operator's
+  answer. (2026-12-12: a Lab validate's finishing cleanup was asked for, denied
+  with "stop here", and the finished job waited 120 minutes for its timeout.)
+  The `blocked` report stays, so the operator still sees the question.
+  Paneyard never allows: granting a permission is the
   operator's, and they do it by answering -- `send_session_message`, whose
   text arrives as the agent's next user message -- or by taking the session
   over.

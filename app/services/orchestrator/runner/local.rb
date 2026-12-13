@@ -175,10 +175,15 @@ module Orchestrator
         Worktrees.remove(repository_path:, path:, force:)
       end
 
-      # Releases each of `worktrees` ([{ "path", "base_branch" }]) whose work is
-      # saved, and touches nothing else. Returns how many it removed.
+      # Releases each of `worktrees` ([{ "path", "base_branch", "run_id" }])
+      # whose work is saved, and touches nothing else; a removed one's run's
+      # scratch folder (Scratch) goes with it. Returns how many it removed.
       def reclaim_worktrees(repository_path:, worktrees:)
-        Worktrees.reclaim(repository_path:, worktrees:)
+        worktrees.count do |worktree|
+          Worktrees.reclaim(repository_path:, worktrees: [ worktree ]).positive?.tap do |removed|
+            Scratch.remove(runtime_root, worktree["run_id"]) if removed && worktree["run_id"].present?
+          end
+        end
       end
 
       # The checkout's `origin` remote URL.
@@ -280,7 +285,7 @@ module Orchestrator
         return Process.launch(spec, pane_id:, mcp_config_path:, runtime_root:) if Process.own?(pane_id)
 
         session, raw = unqualified_spec(spec)
-        herdr_in(session) { SessionLauncher.launch(raw, pane_id: HerdrSessions.split(pane_id).last, mcp_config_path:) }
+        herdr_in(session) { SessionLauncher.launch(raw, pane_id: HerdrSessions.split(pane_id).last, mcp_config_path:, runtime_root:) }
       end
 
       # { "agent_status", "cli_session_id" } for the agent in `pane_id`, or nil
@@ -402,6 +407,21 @@ module Orchestrator
         end
         HerdrSessions.stop!(session) unless HerdrSessions.shared_name?(session)
         nil
+      end
+
+      # Once a job's session has ended: stops the processes it left running
+      # (Runner::Leftovers: carrying its scratch folder, or in that folder or,
+      # with no terminal, in `paths`, its worktrees), apart from the
+      # session's own process group `pid`, and answers what it stopped,
+      # [{ "pid", "command" }].
+      def stop_leftovers(run_id:, paths: [], pid: nil)
+        Leftovers.stop!(scratch: Scratch.existing(runtime_root, run_id), paths:, spare_group: pid)
+      end
+
+      # Removes a job's scratch folder (Runner::Scratch), once its worktree
+      # has gone.
+      def remove_scratch(run_id:)
+        Scratch.remove(runtime_root, run_id)
       end
 
       # --- Command sessions (Runner::Command) -------------------------------

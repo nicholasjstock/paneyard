@@ -196,7 +196,8 @@ module Orchestrator
         File.chmod(0o600, path)
         SessionLauncher.trust_folder!(spec.fetch(:driver), spec.fetch(:cwd))
 
-        pid = ::Process.spawn(environment(runtime_root), RbConfig.ruby, Rails.root.join("script", "process_session").to_s, dir, *agent_prefix,
+        scratch = Scratch.create!(runtime_root, spec.fetch(:run_id))
+        pid = ::Process.spawn(environment(runtime_root).merge(Scratch.env(scratch)), RbConfig.ruby, Rails.root.join("script", "process_session").to_s, dir, *agent_prefix,
           unsetenv_others: true, pgroup: true, chdir: spec.fetch(:cwd), in: File::NULL,
           out: [ File.join(dir, "supervisor.log"), "a" ], err: [ File.join(dir, "supervisor.log"), "a" ])
         ::Process.detach(pid)
@@ -525,6 +526,7 @@ module Orchestrator
       # shell, but the CLI here is started directly, and what the daemon was
       # started with need not have it on PATH or say where it keeps its
       # sign-in. The fake agent keeps its conversations beside the sessions.
+      # launch_once adds the job's scratch folder (Scratch) as TMPDIR.
       def environment(runtime_root)
         env = HerdrSessions.session_env
         env = ShellEnvironment.for(env) unless configured_agent

@@ -79,7 +79,7 @@ RSpec.describe McpTools::SendSessionMessageTool do
       allow(runner).to receive(:agent_state).and_return(nil)
       allow(runner).to receive(:close_workspace)
       allow(runner).to receive(:terminate)
-      allow(runner).to receive(:save_transcripts).and_return([])
+      allow(runner).to receive_messages(save_transcripts: [], stop_leftovers: [])
 
       expect(error_text(admin_call)).to include("session has ended", "no longer exists", "Reopen session")
       expect(target_session.reload).to be_ended

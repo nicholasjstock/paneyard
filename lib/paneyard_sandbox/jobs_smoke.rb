@@ -80,7 +80,8 @@ module PaneyardSandbox
     COST_PER_SESSION = { "claude" => 0.30, "codex" => 0.25 }.freeze
     PAID_ENV = "PANEYARD_SMOKE_PAID".freeze
     # What a job's environment must not carry from Paneyard itself.
-    FORBIDDEN_ENV = /\A(BUNDLE_\w+|BUNDLER_\w+|RUBYOPT|RUBYLIB|RAILS_ENV|RACK_ENV|SECRET_KEY_BASE|RAILS_MASTER_KEY|PORT|PIDFILE|BINDING|PANEYARD_\w+|HERDR_PLUGIN_\w+|PUMA_\w+)=/
+    # PANEYARD_SCRATCH is the job's own scratch folder (Runner::Scratch).
+    FORBIDDEN_ENV = /\A(BUNDLE_\w+|BUNDLER_\w+|RUBYOPT|RUBYLIB|RAILS_ENV|RACK_ENV|SECRET_KEY_BASE|RAILS_MASTER_KEY|PORT|PIDFILE|BINDING|PANEYARD_(?!SCRATCH=)\w+|HERDR_PLUGIN_\w+|PUMA_\w+)=/
 
     # A codex model whose slug names a small tier.
     CHEAP_CODEX = /mini|nano|luna|lite/

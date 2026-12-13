@@ -30,12 +30,17 @@ module Orchestrator
       # environment: a session's pane is the operator's own login shell
       # (herdr's worktree.create takes no env), so its /mcp/run capability
       # reaches the CLI in a config file (claude) or a -c override (codex).
-      def build(driver:, root_dir:, mcp_config_path:, capability_token:, mcp_url:, model:, resume_session_id: nil, mcp_endpoint: "run")
+      #
+      # `env` (a run's scratch folder as TMPDIR, Runner::Scratch) likewise
+      # goes in the CLI's config, for the commands it runs: claude's
+      # --settings `env`, codex's shell_environment_policy.set.
+      def build(driver:, root_dir:, mcp_config_path:, capability_token:, mcp_url:, model:, resume_session_id: nil, mcp_endpoint: "run",
+        env: {})
         raise ArgumentError, "unsupported MCP endpoint: #{mcp_endpoint.inspect}" unless MCP_ENDPOINTS.include?(mcp_endpoint)
 
         case driver
-        when "claude" then [ "claude", claude_args(root_dir:, mcp_config_path:, resume_session_id:, model:) ]
-        when "codex" then [ "codex", codex_args(root_dir:, mcp_url:, capability_token:, resume_session_id:, model:, mcp_endpoint:) ]
+        when "claude" then [ "claude", claude_args(root_dir:, mcp_config_path:, resume_session_id:, model:) + claude_env_args(env) ]
+        when "codex" then [ "codex", codex_args(root_dir:, mcp_url:, capability_token:, resume_session_id:, model:, mcp_endpoint:, env:) ]
         else raise ArgumentError, "unsupported driver: #{driver.inspect}"
         end
       end
@@ -107,8 +112,8 @@ module Orchestrator
       #
       # A lobby's codex (mcp_endpoint "admin") gets /mcp/admin and no
       # http_headers override at all: that endpoint takes no credentials.
-      def codex_args(root_dir:, mcp_url:, capability_token:, model:, resume_session_id: nil, mcp_endpoint: "run")
-        config_args = codex_config_args(mcp_url:, capability_token:, mcp_endpoint:)
+      def codex_args(root_dir:, mcp_url:, capability_token:, model:, resume_session_id: nil, mcp_endpoint: "run", env: {})
+        config_args = codex_config_args(mcp_url:, capability_token:, mcp_endpoint:) + codex_env_args(env)
         sandbox_args = [ "-s", "danger-full-access" ]
 
         if resume_session_id
@@ -116,6 +121,21 @@ module Orchestrator
         else
           [ *model_args("--model", model), *sandbox_args, *config_args, "-C", root_dir ]
         end
+      end
+
+      # claude's --settings takes a JSON string (the old headless worker
+      # passed its sandbox this way); its `env` applies to every command the
+      # session runs.
+      def claude_env_args(env)
+        env.present? ? [ "--settings", JSON.generate("env" => env) ] : []
+      end
+
+      # codex's shell_environment_policy.set, an inline table like
+      # http_headers', is added to the environment of each command it runs.
+      def codex_env_args(env)
+        return [] if env.blank?
+
+        [ "-c", "shell_environment_policy.set={#{env.map { |key, value| "#{key}=#{value.to_json}" }.join(',')}}" ]
       end
 
       def codex_config_args(mcp_url:, capability_token:, mcp_endpoint: "run")
