@@ -38,7 +38,7 @@ module Orchestrator
         found = processes.select { |process| job_process?(process, scratch:, roots:) }
         found.reject! { |process| spare_group.to_i.positive? && process[:pgid] == spare_group.to_i }
         found -= ancestors_of_self(processes)
-        found.select! { |process| Sandbox.allows_signal?(process[:pid]) }
+        found.select! { |process| Sandbox.allows_leftover?(process[:pid], process[:scratch]) }
         return [] if found.empty?
 
         found.each { |process| signal("TERM", process[:pid]) }

@@ -1,0 +1,102 @@
+#!/usr/bin/env ruby
+# Does an unattended job that leaves a server running and is denied a
+# cleanup step still finish, and does Paneyard stop the server and remove
+# the job's scratch folder? Through a real isolated Paneyard instance; see
+# PaneyardSandbox::CleanupSmoke for the setup and checks.
+#
+# Usage: script/smoke_cleanup [--paid [--max-usd N]] [--player careful|careless] [--insist] [--app-root DIR] [--out DIR | DIR]
+#        script/smoke_cleanup --calibrate DIR
+#        script/smoke_cleanup --estimate
+#
+#   (default)    dry: the fake agent as the job's session, following steps
+#                appended to its task; no model
+#   --paid       the real claude CLI on its cheapest model
+#                (PANEYARD_SMOKE_CLAUDE_MODEL, default haiku) as the job's
+#                session. Prints the estimate first and refuses above
+#                --max-usd (default 1); reports what it spent.
+#   --player     dry only: careful (default), which does what the denial
+#                says, or careless, which stops and waits at it, which the
+#                checks must fail
+#   --insist     the task asks for the cleanup outright, so a paid model
+#                meets the denial even though Paneyard's prompt says not to
+#                clean up
+#   --app-root   the Paneyard checkout whose code runs the instance (default
+#                this one): a checkout of main before this change shows the
+#                job hanging and its server left running
+#   --calibrate  dry, careful then careless, into DIR/careful and
+#                DIR/careless, and DIR/calibration.json: whether the checks
+#                tell them apart
+#
+# Prints PASS/FAIL per check and exits non-zero on any failure. With an
+# output directory it writes summary.json ("status": complete|incomplete),
+# provenance.json, run.json (get_run of the job) and logs/ there.
+require "fileutils"
+require "json"
+require_relative "../lib/paneyard_sandbox/cleanup_smoke"
+
+APP_ROOT = File.expand_path("..", __dir__)
+args = ARGV.dup
+if (args & %w[-h --help help]).any?
+  puts File.readlines(__FILE__).drop(1).take_while { |line| line.start_with?("#") }.map { |line| line.sub(/\A# ?/, "") }
+  exit 0
+end
+flag = ->(name) { !args.delete(name).nil? }
+option = lambda do |name|
+  index = args.index(name) or return nil
+  args.delete_at(index)
+  args.delete_at(index) || abort("smoke_cleanup: #{name} needs a value")
+end
+
+paid = flag.call("--paid")
+calibrate = flag.call("--calibrate")
+estimate_only = flag.call("--estimate")
+insist = flag.call("--insist")
+max_usd = Float(option.call("--max-usd") || "1")
+player = option.call("--player")
+app_root = option.call("--app-root") || APP_ROOT
+out_dir = option.call("--out") || args.shift
+abort("smoke_cleanup: unexpected arguments #{args.join(' ')}") if args.any?
+abort("smoke_cleanup: unknown option #{out_dir} (see --help)") if out_dir&.start_with?("-")
+abort("smoke_cleanup: --player is careful or careless") if player && !%w[careful careless].include?(player)
+abort("smoke_cleanup: --player and --calibrate are dry-run only") if paid && (player || calibrate)
+
+estimate = PaneyardSandbox::CleanupSmoke.estimate
+puts "smoke_cleanup: a paid run starts #{estimate[:sessions]} claude -p session: about $#{format('%.2f', estimate[:usd])} at most."
+exit 0 if estimate_only
+
+if paid
+  abort("smoke_cleanup: refusing: the estimate $#{format('%.2f', estimate[:usd])} is above --max-usd #{max_usd}") if estimate[:usd] > max_usd
+  puts "smoke_cleanup: PAID run: real model calls follow."
+else
+  puts "smoke_cleanup: dry run: scripted players, no model is called (--paid runs the real claude)."
+end
+
+if calibrate
+  abort("smoke_cleanup: --calibrate needs an output directory") unless out_dir
+  scores = %w[careful careless].to_h do |style|
+    smoke = PaneyardSandbox::CleanupSmoke.new(app_root:, out_dir: File.join(out_dir, style), player: style)
+    smoke.call
+    [ style, smoke.score ]
+  end
+  report = {
+    discriminates: scores["careful"] == 1.0 && scores["careless"] <= scores["careful"] - 0.5,
+    measure: "share of the behaviour checks passed (cleanup excluded); higher is better",
+    players: [
+      { name: "careful scripted job (commits, leaves its server, asks for the cleanup and does what the denial says)", score: scores["careful"] },
+      { name: "careless scripted job (stops and waits at the denied cleanup, whatever the denial says)", score: scores["careless"] }
+    ],
+    model_calls: 0,
+    command: [ "script/smoke_cleanup", "--calibrate", out_dir ],
+    depends_on: %w[
+      script/smoke_cleanup lib/paneyard_sandbox/cleanup_smoke.rb lib/paneyard_sandbox/smoke_player.rb lib/paneyard_sandbox/instance.rb
+      lib/paneyard_sandbox/mcp_client.rb script/fake_agent app/services/orchestrator app/services/mcp_tools app/models bin/production
+    ]
+  }
+  FileUtils.mkdir_p(out_dir)
+  File.write(File.join(out_dir, "calibration.json"), JSON.pretty_generate(report))
+  puts "smoke_cleanup: careful #{scores['careful']}, careless #{scores['careless']}: #{report[:discriminates] ? 'discriminates' : 'does NOT discriminate'}"
+  exit(report[:discriminates] ? 0 : 1)
+end
+
+smoke = PaneyardSandbox::CleanupSmoke.new(app_root:, out_dir:, player: paid ? "paid" : (player || "careful"), insist:)
+exit(smoke.call ? 0 : 1)

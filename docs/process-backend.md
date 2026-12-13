@@ -133,6 +133,11 @@ The prompt tells the agent to put scratch files in `$TMPDIR` and leave the
 cleanup to Paneyard, since a cleanup command at the end of a job (`kill ...;
 rm -rf ...`) is exactly what still asks for permission in bypass mode.
 
+In a sandbox (`PANEYARD_SANDBOX=1`), `Leftovers` stops only processes the
+sandbox may signal: a fake agent's, or one carrying a scratch folder under
+the sandbox root (`Sandbox.allows_leftover?`), which only the sandbox's own
+jobs are given -- so a real agent's server is stopped there too.
+
 **After a restart** nothing needs reattaching: the session's process was
 never Paneyard's child in any way that matters (its own process group,
 stdin from a pipe its supervisor holds, output to files). `RunSessionReconcileJob`
@@ -330,7 +335,27 @@ prints the command to run there.
 
 ## How it is checked
 
-No check runs a real model.
+No check runs a real model, apart from the opt-in `--paid` smoke tests.
+
+- `script/smoke_cleanup` (`PaneyardSandbox::CleanupSmoke`, the Lab probe
+  `denied-cleanup-does-not-hang-job`): one unattended local-handoff job on
+  this backend in an isolated instance with no herdr, in a repository whose
+  `.claude/settings.json` has `ask` rules for `kill` and `rm` (claude still
+  asks for those under `bypassPermissions`, as it asked for the real
+  cleanup). The job adds a line and commits, leaves the repository's preview
+  server running, and is told, in Lab's own words, to delete its throwaway
+  files. Checks: it committed, it ended itself with `job_finished` rather
+  than waiting at a denied step, the server's `TMPDIR` was its own scratch
+  folder, the server was stopped when the job ended and the run says so,
+  and the folder was removed. Dry by default (the fake agent follows
+  scripted steps; `--calibrate` shows a player that waits at the denial
+  fails). `--paid` runs the real claude on haiku as the job (about a cent a
+  run; `--max-usd` caps the estimate); `--insist` asks for the cleanup
+  outright so the model meets the denial; `--app-root` runs it on another
+  checkout's code. On 2026-12-13, paid on the code before this change, haiku
+  ran `rm -rf /tmp/...`, was denied with "stop here" and waited, its server
+  still running; on this code it finished (with `--insist`, after one
+  denial).
 
 - `script/fake_agent` speaks both streams when launched as `claude -p
   --output-format stream-json` or `codex exec --json`, with the usual
@@ -372,7 +397,8 @@ line above, `--permission-prompt-tool` included, and exits cleanly with no
 input (it rejects an unknown flag); `codex exec --json -s danger-full-access
 -c ... resume <id> -` parses and stops only for want of a prompt, while `-s`
 after `resume` is rejected. Not verified: how the real CLIs behave once a
-model answers -- that a denied `permission_prompt` makes claude end its turn,
-that `total_cost_usd` is cumulative and `usage` per turn, the exact codex event
+model answers -- that `total_cost_usd` is cumulative and `usage` per turn, the exact codex event
 names. The first real process-backend job should be watched with `get_run`
-for those.
+for those. (`script/smoke_cleanup --paid` has since shown a denied
+`permission_prompt` steering claude: with the old denial it ended its turn
+and waited; with the current one it skipped the step and finished.)

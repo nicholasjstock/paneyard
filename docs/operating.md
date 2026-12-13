@@ -357,6 +357,10 @@ Isolation: everything lives in one scratch directory, removed at the end, pass o
 
 It is also the Lab experiment `local-handoff-self-finish` in `lab.toml`.
 
+## Smoke-testing a job's cleanup: `script/smoke_cleanup`
+
+`script/smoke_cleanup` queues one unattended job (process backend, isolated instance, no herdr) that commits a line, leaves a preview server running and is told to delete its throwaway files, in a repository whose claude settings make it ask before `kill` or `rm`. It checks that the job still ends itself with `job_finished` instead of waiting at the denied cleanup, that its `TMPDIR` was its own scratch folder, that Paneyard stopped the server when it ended (and said so in the run), and that the folder was removed. Dry by default; `--calibrate` shows a scripted job that waits at the denial fails. `--paid` runs the real claude on haiku as the job (about a cent a run, capped by `--max-usd`), `--insist` asks for the cleanup outright, and `--app-root DIR` runs it against another checkout's code, such as main's. It is the Lab experiment `denied-cleanup-does-not-hang-job`.
+
 ## Smoke-testing multi-repository jobs: `script/smoke_multi_repo`
 
 `script/smoke_multi_repo` asks an `/mcp/admin` agent for one change that needs edits in two repositories of a project (lib's `hello` becomes `greet`, and app's call to it changes too). It then checks from outside that the agent queued one job, that the job had a worktree of both, and that both repositories got a candidate commit with the change. The jobs run on the process backend in an isolated instance with no herdr. Dry, the default, uses scripted players; `--calibrate` shows that a careless one (a job per repository) fails the checks. `--paid` runs the real claude on haiku as both the admin agent and the job's session: about $0.01 to $0.02 a run, capped by `--max-usd`. `--app-root DIR` runs it against another checkout's code, such as main's, where the project can only be two workspaces. It is the Lab experiment `admin-agent-multi-repo-change`.

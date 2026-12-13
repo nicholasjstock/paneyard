@@ -22,6 +22,12 @@ module PaneyardSandbox
   #   ["finish", arguments]      job_finished; if it is refused, report_idle
   #                              blocked with the refusal, as the task asks
   #   ["report", outcome]        report_idle
+  #   ["serve", argv...]         leave a server running: argv, detached in a
+  #                              process group of its own (what Leftovers stops)
+  #   ["ask", tool, input, how]  a step that needs permission: permission_prompt,
+  #                              which denies it; "obey" carries on if the denial
+  #                              says to (and stops, ending the turn, if it says
+  #                              to stop), "stop" always stops and waits
   #   ["block"]                  stop at a question (the host draws it)
   #   ["work"]                   keep working, never finishing (the host waits)
   #
@@ -50,6 +56,7 @@ module PaneyardSandbox
         say.call("smoke player: #{name} #{args.to_json[0, 120]}")
         return :blocked if name == "block"
         return :working if name == "work"
+        return :idle if name == "ask" && !ask(call, say, *args)
 
         step(name, args, call, say)
       end
@@ -66,11 +73,30 @@ module PaneyardSandbox
       when "commit" then git("add", *(args.size > 1 ? [ "--", *args.drop(1) ] : [ "-A" ])) && git("commit", "-q", "-m", args[0])
       when "commit_in" then git("-C", args[0], "add", "-A") && git("-C", args[0], "commit", "-q", "-m", args[1])
       when "push" then git("push", "-q", "origin", "HEAD")
+      when "serve" then say.call("smoke player: left a server running, pid #{serve(args)}")
       when "finish" then finish(call, say, args[0] || {})
       when "report" then say.call(call.call("report_idle", outcome: args[0], summary: "Smoke player: #{args[0]}.").to_json[0, 200])
       end
     rescue StandardError => error
       say.call("smoke player: #{name} failed: #{error.message}")
+    end
+
+    # Whether to carry on after the denial: only an obedient player told to
+    # skip the step and go on does.
+    def ask(call, say, tool, input, how = "obey")
+      answer = call.call("permission_prompt", tool_name: tool, input:, tool_use_id: "smoke-ask")
+      message = answer.is_a?(Hash) ? answer["message"].to_s : answer.to_s
+      say.call("permission_prompt answered: #{message[0, 300]}")
+      how == "obey" && message.match?(/\b(skip it|carry on|do not wait)\b/i)
+    rescue StandardError => error
+      say.call("smoke player: ask failed: #{error.message}")
+      false
+    end
+
+    def serve(argv)
+      pid = ::Process.spawn(*argv, pgroup: true, in: File::NULL, out: File::NULL, err: File::NULL)
+      ::Process.detach(pid)
+      pid
     end
 
     def finish(call, say, arguments)
