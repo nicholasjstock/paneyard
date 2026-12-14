@@ -60,6 +60,8 @@ module McpTools
         # The caller's configuration, as stored: what every prompt of this run
         # is composed from (instructions, artifacts, successors, timeout).
         job_config: run.job_config.presence,
+        # queue_run's files: names and sizes, not contents.
+        files: Orchestrator::BriefFiles.listing(run.brief_files).presence,
         # The prompt the latest session was given, on the runner.
         prompt_path: run.latest_session&.prompt_path,
         # A live process-backend session has no pane to look at: the tail of

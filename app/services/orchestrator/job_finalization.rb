@@ -162,7 +162,7 @@ module Orchestrator
         task:, base_branch: run.branch_name, launcher_variant: run.launcher_variant, model: run.model,
         target_root: run.workspace.checkout_path(run.runner) || WorkspaceCheckout.planned_path(run.workspace, run.runner) || run.target_root,
         status: "queued", launched_by: "handoff", handoff_from_run_id: run.run_id, handoff_key: key,
-        expected_base_sha: handoff.fetch("commit"), **JobConfig.for_successor(run),
+        expected_base_sha: handoff.fetch("commit"), **JobConfig.for_successor(run), brief_files: run.brief_files,
         # Each other repository starts from its own candidate the same way.
         repositories: run.repositories.map do |repository|
           commit = Array(handoff["repositories"]).find { |item| item["name"] == repository["name"] }&.fetch("commit", nil)

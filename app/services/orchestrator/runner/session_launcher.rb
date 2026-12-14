@@ -324,7 +324,7 @@ module Orchestrator
           driver: spec.fetch(:driver), root_dir: spec.fetch(:cwd), mcp_config_path:,
           capability_token: spec[:capability_token], mcp_url: spec.fetch(:mcp_url),
           model: spec.fetch(:model), resume_session_id: spec[:resume_session_id], mcp_endpoint: spec.fetch(:mcp_endpoint, "run"),
-          env: scratch ? Scratch.env(scratch) : {}
+          env: scratch ? Scratch.env(scratch, brief_dir: spec[:brief_dir]) : {}
         )
       end
 

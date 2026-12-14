@@ -19,9 +19,15 @@ module Orchestrator
   module McpTransport
     module_function
 
+    # The gem's 4 MiB default would refuse queue_run's files before the tool
+    # saw them: a client that escapes non-ASCII sends up to 12 bytes a
+    # character.
+    MAX_REQUEST_BYTES = 12 * Orchestrator::BriefFiles::MAX_TOTAL_CHARS + 4 * 1024 * 1024
+
     def build(server, allowed_hosts: PaneyardAllowedHosts.extra)
       MCP::Server::Transports::StreamableHTTPTransport.new(
-        server, stateless: true, serve_subscriptions_listen: false, allowed_hosts:
+        server, stateless: true, serve_subscriptions_listen: false, allowed_hosts:,
+        max_request_bytes: MAX_REQUEST_BYTES
       )
     end
   end

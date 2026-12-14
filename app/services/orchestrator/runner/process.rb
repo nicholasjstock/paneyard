@@ -197,7 +197,7 @@ module Orchestrator
         SessionLauncher.trust_folder!(spec.fetch(:driver), spec.fetch(:cwd))
 
         scratch = Scratch.create!(runtime_root, spec.fetch(:run_id))
-        pid = ::Process.spawn(environment(runtime_root).merge(Scratch.env(scratch)), RbConfig.ruby, Rails.root.join("script", "process_session").to_s, dir, *agent_prefix,
+        pid = ::Process.spawn(environment(runtime_root).merge(Scratch.env(scratch, brief_dir: spec[:brief_dir])), RbConfig.ruby, Rails.root.join("script", "process_session").to_s, dir, *agent_prefix,
           unsetenv_others: true, pgroup: true, chdir: spec.fetch(:cwd), in: File::NULL,
           out: [ File.join(dir, "supervisor.log"), "a" ], err: [ File.join(dir, "supervisor.log"), "a" ])
         ::Process.detach(pid)
@@ -530,6 +530,7 @@ module Orchestrator
       def environment(runtime_root)
         env = HerdrSessions.session_env
         env = ShellEnvironment.for(env) unless configured_agent
+        env.delete(Scratch::BRIEF_ENV_NAME)
         env["FAKE_AGENT_CONVERSATIONS_DIR"] ||= ENV["FAKE_AGENT_CONVERSATIONS_DIR"].presence ||
           File.join(runtime_root.to_s, "fake-agent-conversations") if configured_agent
         env["FAKE_AGENT_WORK_SECONDS"] ||= ENV["FAKE_AGENT_WORK_SECONDS"] if ENV["FAKE_AGENT_WORK_SECONDS"]

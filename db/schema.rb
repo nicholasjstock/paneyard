@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_13_120000) do
   create_table "lobbies", force: :cascade do |t|
     t.integer "workspace_id", null: false
     t.string "branch", null: false
@@ -137,6 +137,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_120000) do
     t.string "handoff_key"
     t.string "client_key"
     t.json "repositories", default: [], null: false
+    t.json "brief_files", default: {}, null: false
     t.index ["handoff_key"], name: "index_runs_on_handoff_key", unique: true
     t.index ["run_id"], name: "index_runs_on_run_id", unique: true
     t.index ["runner_id"], name: "index_runs_on_runner_id"

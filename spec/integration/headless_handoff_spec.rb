@@ -70,7 +70,7 @@ RSpec.describe "headless runs and local handoff", type: :request do
   it "runs a Lab research job headless with caller instructions, hands off locally, frees its slot, and starts its successor from the candidate", :fake_herdr do
     run = queue_headless("Measure the queueing model [fake-agent: manual]",
       instructions: "Follow the Lab protocol: write results/summary.json and keep the notebook terse.",
-      artifacts: [ "results/*.json" ], successors: 1)
+      artifacts: [ "results/*.json" ], successors: 1, files: { "brief.md" => "long" })
     session = run.live_session
     name = session.herdr_session
 
@@ -166,6 +166,7 @@ RSpec.describe "headless runs and local handoff", type: :request do
       launched_by: "handoff", status: "queued")
     expect(successor.job_config).to include("instructions" => run.instructions, "artifacts" => [ "results/*.json" ])
     expect(successor.successor_budget).to eq(0)
+    expect(successor.brief_files).to eq("brief.md" => "long")
 
     dispatch
     successor.reload
