@@ -3,7 +3,7 @@ module PaneyardPlugin
   # stopping it, all through Paneyard's API (get_run's transcriptFrom, so a
   # job on a remote runner works the same). It prints the job's transcript
   # as it grows, its status when it changes (working, idle, finished) and
-  # each new report (report_idle, a permission_prompt's blocked report)
+  # each new report (report_idle, a denied permission_prompt's blocked report)
   # as it arrives. A line typed goes to the job with send_session_message;
   # one sent while the agent is mid-turn waits in its inbox, and the view
   # says so, and again when the agent picks it up. `/takeover` hands over to

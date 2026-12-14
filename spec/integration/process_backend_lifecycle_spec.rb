@@ -212,8 +212,23 @@ RSpec.describe "a process-backend run's lifecycle", type: :request do
     expect(session.reload).not_to be_taken_over
   end
 
-  it "reports blocked with the question when the agent needs a permission, and denies it for now" do
-    run = queue_process("Needs a permission")
+  it "allows a bypassPermissions session's question with its input unchanged, leaving the run alone" do
+    run = queue_process("Asks anyway")
+    session = run.live_session
+    before = [ run.reload.status, session.reload.status, session.outcome, run.checkpoints.count ]
+    input = { "command" => "rm -rf \"$D\"", "description" => "x" * 5000 }
+
+    answer = McpTools::PermissionPromptTool.call(tool_name: "Bash", input:, server_context: { run_session_id: session.id })
+
+    expect(JSON.parse(answer.content.first[:text])).to eq("behavior" => "allow", "updatedInput" => input)
+    expect([ run.reload.status, session.reload.status, session.outcome, run.checkpoints.count ]).to eq(before)
+    expect(session.allowed_permissions.sole).to include("tool_name" => "Bash", "input" => include('rm -rf'))
+    expect(session.allowed_permissions.sole["input"].length).to eq(4000)
+    expect(McpTools::RunPresenter.detail(run)[:allowed_permissions]).to eq(session.allowed_permissions)
+  end
+
+  it "still denies a session not in bypassPermissions mode, reporting it blocked with the question" do
+    run = queue_process("Needs a permission", driver: "codex")
     session = run.live_session
 
     # What claude calls through --permission-prompt-tool, as its session.
@@ -230,6 +245,7 @@ RSpec.describe "a process-backend run's lifecycle", type: :request do
     expect(session.reload).to have_attributes(status: "blocked", outcome: "blocked")
     expect(run.reload.checkpoints.last).to have_attributes(outcome: "blocked", summary: include("Permission needed", "`Bash`", "rm -rf build"))
     expect(run.status).to eq("awaiting_review")
+    expect(session.allowed_permissions).to be_empty
   end
 
   it "ends a session whose CLI crashed, keeping its transcript" do
