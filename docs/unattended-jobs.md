@@ -129,6 +129,18 @@ Confirmed on real herdr 0.9.3 before this was built: jobs' workspaces group unde
 
 Nobody is watching a headless job, so when its agent stops at a question or an approval prompt (herdr's agent status `blocked`), the reconciler (every 30 s) sends a notification to your own herdr: *Run &lt;id&gt; is waiting for you*, with the attach command. It is sent once each time the status changes to `blocked`, not on every check. This applies to every headless job, shared session or not. For a run on a remote runner it goes to the herdr on that machine.
 
+## Notifications
+
+A job going idle (`report_idle`) or ending shows a desktop notification through herdr. Nobody is watching a [process-backend](./process-backend.md) job, so its notification is shown without a sound. Set `PANEYARD_UNATTENDED_NOTIFY` in the orchestrator's environment (with the plugin, its `.env`, then restart) to change that:
+
+| Value | Process-backend job going idle or ending |
+| --- | --- |
+| `quiet` (default) | Notification, no sound. A `failed` or `blocked` one is silent too. |
+| `sound` | Notification with sound: `done`, or `request` for `failed` and `blocked`. |
+| `off` | No notification. |
+
+An unrecognised value is read as `quiet`. Every herdr-backend job, interactive or [headless](#headless-a-named-herdr-session-you-can-attach-to), keeps its sound whatever the value, as does a process-backend session you have taken over (`paneyard takeover`). Other notifications, such as a prompt that may be unsent, are not affected.
+
 ## Inspecting, stopping, failure
 
 - **Inspect.**

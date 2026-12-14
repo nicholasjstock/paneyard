@@ -491,10 +491,12 @@ module Orchestrator
     end
 
     def notify(session, outcome:)
-      runner_for(session).notify(
+      RunNotification.deliver(
+        session,
+        runner: runner_for(session),
         title: "Run #{session.run.run_id} #{outcome}",
         body: session.run.task.to_s.truncate(140),
-        sound: outcome == "done" ? "done" : "request"
+        outcome:
       )
     end
 

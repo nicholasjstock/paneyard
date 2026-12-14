@@ -26,6 +26,10 @@ module PaneyardPlugin
       # Live agent sessions at once, across every workspace (default 4).
       # PANEYARD_MAX_CONCURRENT_RUNS=4
 
+      # The notification when an unattended (process-backend) job goes idle
+      # or ends: quiet (no sound, the default), sound, or off (none at all).
+      # PANEYARD_UNATTENDED_NOTIFY=quiet
+
       # Default model per agent CLI (claude: opus; codex: its own default).
       # A model picked when queueing wins.
       # PANEYARD_CLAUDE_MODEL=opus

@@ -36,10 +36,12 @@ module Orchestrator
         run.update!(status: "awaiting_review") if run.active?
       end
 
-      Runner.for(run).notify(
+      RunNotification.deliver(
+        session,
+        runner: Runner.for(run),
         title: "Run #{run.run_id} idle (#{outcome})",
         body: summary.to_s.truncate(140),
-        sound: outcome == "done" ? "done" : "request"
+        outcome:
       )
       checkpoint
     end
