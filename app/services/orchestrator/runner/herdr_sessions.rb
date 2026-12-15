@@ -232,10 +232,11 @@ module Orchestrator
 
       # In its own process group, so stopping Paneyard (bin/service, the
       # plugin daemon) does not take its sessions down with it. Its panes
-      # inherit its environment, so it gets session_env, not Paneyard's own.
+      # inherit its environment, so it gets session_env, not Paneyard's own, with
+      # a UTF-8 locale when that names none (Locale).
       def start_real(name, log)
         Sandbox.guard_real_herdr_session!
-        pid = ::Process.spawn(session_env, herdr_bin, "--session", name, "server",
+        pid = ::Process.spawn(Locale.for(session_env), herdr_bin, "--session", name, "server",
           in: File::NULL, out: [ log, "a" ], err: [ :child, :out ], pgroup: true, unsetenv_others: true)
         ::Process.detach(pid)
       rescue Sandbox::Violation => error

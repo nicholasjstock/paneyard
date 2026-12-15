@@ -1,6 +1,10 @@
 #!/usr/bin/env ruby
 # Stands in for claude or codex under FakeHerdr::Server. See
 # lib/fake_herdr/agent.rb. Plain Ruby: it never loads Rails or Bundler.
+# claude and codex speak UTF-8 whatever the locale, so the stand-in does too.
+Encoding.default_external = Encoding::UTF_8
+Encoding.default_internal = Encoding::UTF_8
+[ $stdin, $stdout, $stderr ].each { |io| io.set_encoding(Encoding::UTF_8) }
 require_relative "../lib/fake_herdr/agent"
 
 FakeHerdr::Agent.new.run

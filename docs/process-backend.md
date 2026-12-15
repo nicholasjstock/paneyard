@@ -116,6 +116,21 @@ removes it, kept while a kept worktree is. (A herdr-backend session gets the
 same folder through its CLI's config, claude's `--settings` `env` or codex's
 `shell_environment_policy.set`; a command session's goes with its checkout.)
 
+**Paneyard does not depend on the locale it is started with.** A Paneyard
+started with no `LANG` or `LC_*` (a supervisor's `env -i`) once gave
+`script/process_session` Ruby's US-ASCII default, and a job whose brief held
+one character outside ASCII died before its session started. The script (and
+`script/command_session`, the plugin CLI and the fake agent) now read and
+write every file and pipe as UTF-8 by their own choice, as Rails already does
+for the server; bytes that are not valid UTF-8 are replaced with U+FFFD, with
+a line saying so in the session's `supervisor.log`, rather than ending the
+job. The children Paneyard starts for a job (the CLI and its shell, a headless
+herdr session, a command session) get `LANG=C.UTF-8` (`en_US.UTF-8` on macOS)
+when their environment sets none of `LANG`, `LC_ALL` and `LC_CTYPE`, and are
+untouched when it sets one (`Runner::Locale`). A launch that still dies of an
+encoding error says so in its first line: the brief could not be read in the
+encoding in use, and which.
+
 **When the session ends** (closed, finished, timed out, its process lost or
 its launch failed), `RunSessionRunner.finish!` has the runner stop what the
 job left running, `stop_leftovers` (`Runner::Leftovers`): the session's own

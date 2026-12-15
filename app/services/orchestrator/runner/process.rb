@@ -245,7 +245,7 @@ module Orchestrator
 
           unless alive?(pid)
             raise LaunchError, "the #{spec.fetch(:driver)} process for run #{spec.fetch(:run_id)} exited before it started a " \
-              "session#{parsed[:exit_status] ? " (status #{parsed[:exit_status]})" : ''}. #{why_it_ended(dir)}"
+              "session#{parsed[:exit_status] ? " (status #{parsed[:exit_status]})" : ''}#{encoding_failure(dir)}. #{why_it_ended(dir)}"
           end
           # Still running without a session id: trust it, as the herdr
           # backend trusts a CLI that is up.
@@ -526,7 +526,8 @@ module Orchestrator
       # shell, but the CLI here is started directly, and what the daemon was
       # started with need not have it on PATH or say where it keeps its
       # sign-in. The fake agent keeps its conversations beside the sessions.
-      # launch_once adds the job's scratch folder (Scratch) as TMPDIR.
+      # launch_once adds the job's scratch folder (Scratch) as TMPDIR. With no
+      # locale in all that, the CLI gets a UTF-8 one (Locale).
       def environment(runtime_root)
         env = HerdrSessions.session_env
         env = ShellEnvironment.for(env) unless configured_agent
@@ -534,7 +535,7 @@ module Orchestrator
         env["FAKE_AGENT_CONVERSATIONS_DIR"] ||= ENV["FAKE_AGENT_CONVERSATIONS_DIR"].presence ||
           File.join(runtime_root.to_s, "fake-agent-conversations") if configured_agent
         env["FAKE_AGENT_WORK_SECONDS"] ||= ENV["FAKE_AGENT_WORK_SECONDS"] if ENV["FAKE_AGENT_WORK_SECONDS"]
-        env
+        Locale.for(env)
       end
 
       # What the CLI said on stderr, or, when it never got that far (it could
@@ -544,6 +545,19 @@ module Orchestrator
         return "Its stderr:\n#{said}" if said.strip.present? && said != "(none)"
 
         "It wrote nothing to stderr; its supervisor said:\n#{tail(File.join(dir, 'supervisor.log'), 12)}"
+      end
+
+      # A first-line reason when the CLI or its supervisor died of an
+      # encoding error: text of the job that could not be read in the
+      # encoding in use (a Paneyard started with no locale once gave
+      # script/process_session US-ASCII), and which one.
+      def encoding_failure(dir)
+        said = [ "stderr.log", "supervisor.log" ].map { |name| tail(File.join(dir, name), 40).scrub }.join("\n")
+        message, error = said.match(/: ([^\n]*) \((Encoding::\w+)\)$/)&.captures
+        return "" unless error
+
+        encoding = message[/ (?:on|to) ([\w-]+)\z/, 1] || message[/ and ([\w-]+)\z/, 1]
+        ": its brief could not be read in the encoding in use#{encoding ? " (#{encoding})" : ''}, #{error}: #{message}"
       end
 
       def tail(path, lines)
