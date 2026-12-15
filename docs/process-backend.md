@@ -285,7 +285,10 @@ on a herdr run says herdr did not answer and nothing was sent;
 best effort; `get_run`, `list_runs`, `report_idle` and `job_finished` make no
 herdr call that can fail them.
 
-**Notifications.** `Runner::Local#notify` is best effort as before; with no
+**Notifications.** A process-backend job's idle and end notifications have no
+sound by default (`PANEYARD_UNATTENDED_NOTIFY`,
+[unattended jobs](./unattended-jobs.md#notifications)).
+`Runner::Local#notify` is best effort as before; with no
 herdr there is no notification and the report is recorded as usual. The
 first miss is logged once at info level; later ones are silent until a
 notification gets through again.

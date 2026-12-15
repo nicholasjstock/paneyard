@@ -17,6 +17,7 @@ The first public version. It includes:
 
 ### Process backend
 
+- A process-backend job's idle and end notifications have no sound; `PANEYARD_UNATTENDED_NOTIFY` (`quiet` by default, `sound`, `off`) changes that. Herdr jobs are unchanged.
 - A second session backend that needs no herdr ([docs/process-backend.md](./docs/process-backend.md)): `Runner::Process` runs the agent headless -- `claude -p` with stream-json in and out, or one `codex exec --json` per input -- as a detached process (`script/process_session`) whose output goes to per-session files, in a plain git worktree. It survives a restart of Paneyard, which finds it again from its pid and files. Status, the CLI's session id and, new, cost and token usage (`get_run`'s `session.usage`) come from the stream; `get_run`'s `transcriptTail` stands in for the screen; reopen resumes with `--resume`; `send_session_message` still works.
 - Chosen per job (`queue_run`'s `backend`), per workspace and per instance (`update_settings`' `defaultBackend`, with or without `workspace`); herdr stays the default. Layouts and panes are not offered on it, and `move_run` refuses it.
 - A permission a headless claude needs goes through `--permission-prompt-tool` to `/mcp/run`'s `permission_prompt`, which reports the run `blocked` with the question and denies it for now. codex's exec mode has no such hook.
