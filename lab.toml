@@ -27,7 +27,7 @@ tier = "probe"
 calibration = ["script/smoke_multi_repo", "--calibrate"]
 
 [experiments.denied-cleanup-does-not-hang-job]
-question = "Does an unattended process-backend job on the cheapest model that leaves a server running, and is denied a cleanup step (claude asks before kill or rm even with bypassPermissions), still end itself with job_finished instead of waiting at the denial until its timeout? And does Paneyard give it its own TMPDIR, stop the server it left when it ends (saying so in the run) and remove that folder? --insist asks for the cleanup outright so the model meets the denial; --app-root runs main before this change, where the job waits and the server keeps running."
+question = "Does an unattended process-backend job on the cheapest model that leaves a server running, and asks permission for a cleanup step (claude asks before kill or rm even with bypassPermissions, and Paneyard allows it), still end itself with job_finished instead of waiting there until its timeout? And does Paneyard give it its own TMPDIR, stop the server it left when it ends (saying so in the run) and remove that folder? --insist asks for the cleanup outright so the model asks; --app-root runs main before this change, where the job waits and the server keeps running."
 command = ["script/smoke_cleanup", "--paid", "--max-usd", "1"]
 output_argument = "--out"
 summary = "summary.json"

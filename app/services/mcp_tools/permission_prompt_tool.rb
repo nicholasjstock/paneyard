@@ -2,23 +2,30 @@ module McpTools
   # Where a process-backend claude session sends a permission it needs
   # (`--permission-prompt-tool mcp__paneyard__permission_prompt`,
   # Runner::SessionArgs.headless_claude_args), since nobody sees a headless
-  # CLI's prompt. The question becomes a `blocked` report
-  # (Orchestrator::RunIdleReport), so the operator sees it with the run's
-  # other reports and is notified, and the agent is denied for now: told to
-  # finish without the step if its work can be done without it, and
-  # otherwise to stop, when the operator's answer arrives as its next message
+  # CLI's prompt. The answer is claude's permission-prompt-tool contract: a
+  # JSON text `{"behavior": "allow"|"deny", ...}`.
+  #
+  # A session Paneyard launched in bypassPermissions mode
+  # (RunSession#bypass_permissions?) is allowed, with its input unchanged:
+  # the operator already chose "don't ask", yet claude still sends some
+  # commands here (an `rm -rf "$D"`, a long `git diff`), and denying them
+  # once ended jobs as blocked. Nothing is reported and the run's state is
+  # left alone; the question is kept in run_sessions.allowed_permissions,
+  # which get_run shows.
+  #
+  # Any other session is denied for now. The question becomes a `blocked`
+  # report (Orchestrator::RunIdleReport), so the operator sees it with the
+  # run's other reports and is notified, and the agent is told to finish
+  # without the step if its work can be done without it, and otherwise to
+  # stop, when the operator's answer arrives as its next message
   # (send_session_message), or they take the session over (`paneyard takeover`).
   #
-  # The answer is claude's permission-prompt-tool contract: a JSON text
-  # `{"behavior": "allow"|"deny", ...}`. It never allows: granting a
-  # permission is the operator's, and they can only do it by answering.
-  #
-  # Run-session-only, like report_idle: it reports for the calling session.
+  # Run-session-only, like report_idle: it acts for the calling session.
   class PermissionPromptTool < MCP::Tool
     tool_name "permission_prompt"
     description "Paneyard's permission prompt for a headless session: called by the CLI itself when a tool needs " \
-      "permission. It reports the run as blocked with the question and denies the tool for now; the operator's answer " \
-      "arrives as your next message. Not for calling directly."
+      "permission. A session launched with permissions bypassed is allowed; any other is reported blocked with the " \
+      "question and denied for now. Not for calling directly."
     input_schema(
       properties: {
         tool_name: { type: "string" },
@@ -43,15 +50,26 @@ module McpTools
       session = SessionAuthorization.session!(server_context:)
       raise ArgumentError, "permission_prompt needs a live run session" unless session
 
+      shown_input = JSON.pretty_generate(input || {}).truncate(4000)
+      if session.bypass_permissions?
+        session.record_allowed_permission!(tool_name:, input: shown_input)
+        return answer("behavior" => "allow", "updatedInput" => input || {})
+      end
+
       summary = "**Permission needed:** the agent wants to use `#{tool_name}`, which needs your approval.\n\n" \
-        "```json\n#{JSON.pretty_generate(input || {}).truncate(4000)}\n```\n\n" \
+        "```json\n#{shown_input}\n```\n\n" \
         "Paneyard denied it for now, and told the agent to finish without it if it can. Answer with send_session_message or from `paneyard attach " \
         "#{session.run.run_id}` (allow it, or say what to do instead), or take the session over with `paneyard takeover " \
         "#{session.run.run_id}`."
       Orchestrator::RunIdleReport.call(run: session.run, session:, outcome: "blocked", summary:)
-      MCP::Tool::Response.new([ { type: "text", text: JSON.generate("behavior" => "deny", "message" => DENIAL) } ])
+      answer("behavior" => "deny", "message" => DENIAL)
     rescue ArgumentError => error
       ToolResponse.error(error.message)
     end
+
+    def self.answer(decision)
+      MCP::Tool::Response.new([ { type: "text", text: JSON.generate(decision) } ])
+    end
+    private_class_method :answer
   end
 end

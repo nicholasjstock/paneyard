@@ -142,7 +142,10 @@ RSpec.describe "Paneyard without herdr" do
 
     run = wait_for("the job's report") do
       detail = admin.call_tool("get_run", workspace: "demo", runId: run_id)
-      detail if detail["checkpoints"].to_a.any? || detail["status"] == "failed"
+      # The status, not the first checkpoint: get_run reads the run before its
+      # checkpoints, so it can show a report committed between the two beside
+      # the status from before it.
+      detail if %w[awaiting_review failed].include?(detail["status"])
     end
     expect(run).to include("status" => "awaiting_review", "backend" => "process")
     expect(run.dig("session", "pane")).to start_with("process//")

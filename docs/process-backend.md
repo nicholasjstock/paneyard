@@ -131,7 +131,8 @@ stopped is added to the session's result. Linux reads `/proc`; macOS uses
 
 The prompt tells the agent to put scratch files in `$TMPDIR` and leave the
 cleanup to Paneyard, since a cleanup command at the end of a job (`kill ...;
-rm -rf ...`) is exactly what still asks for permission in bypass mode.
+rm -rf ...`) is exactly what Claude Code still asks permission for in bypass
+mode (allowed now, see "Permissions").
 
 In a sandbox (`PANEYARD_SANDBOX=1`), `Leftovers` stops only processes the
 sandbox may signal: a fake agent's, or one carrying a scratch folder under
@@ -176,7 +177,7 @@ taken from its stream-json format and were checked against the fake agent
 only: no real model is run by Paneyard's checks, so the first real job is
 where to confirm that `total_cost_usd` is cumulative and `usage` per turn.
 
-## Permissions and the blocked report
+## Permissions
 
 A headless CLI cannot show an approval prompt to anyone. Sessions keep the
 full-access flags the herdr backend uses (`bypassPermissions`,
@@ -185,20 +186,24 @@ full-access flags the herdr backend uses (`bypassPermissions`,
 - **claude**: `--permission-prompt-tool mcp__paneyard__permission_prompt`
   sends the request to `/mcp/run`'s `permission_prompt` tool
   (`McpTools::PermissionPromptTool`), authenticated by the session's own
-  capability. It records a `blocked` report with the tool and its input (so the
-  operator is notified and sees the question with the run's other reports),
-  and answers claude `{"behavior": "deny"}` with a message telling the agent
-  not to wait: if its task can be completed without the step (a cleanup never
-  needs to happen, see above), it skips it and finishes as it would have --
-  reports its result, and calls `job_finished` if the job ends itself; only an
-  agent that cannot go on without it stops and waits for the operator's
-  answer. (2026-12-12: a Lab validate's finishing cleanup was asked for, denied
-  with "stop here", and the finished job waited 120 minutes for its timeout.)
-  The `blocked` report stays, so the operator still sees the question.
-  Paneyard never allows: granting a permission is the
-  operator's, and they do it by answering -- `send_session_message`, whose
-  text arrives as the agent's next user message -- or by taking the session
-  over.
+  capability. Every claude session Paneyard launches is in
+  `bypassPermissions` mode, so the operator has already chosen not to be
+  asked: the tool answers `{"behavior": "allow", "updatedInput": <the input>}`.
+  Claude Code still sends some commands here in that mode with no rule in
+  anyone's settings (`rm -rf "$D"`, a long `git diff`, a multi-line `curl`,
+  reading its own `tool-results` files), and denying them ended jobs as
+  `blocked`. There is no report and the run's state does not change; each
+  question (tool name, input truncated) is added to
+  `run_sessions.allowed_permissions`, which `get_run` shows as
+  `allowedPermissions`, and logged. `ask` rules in a repository's or the
+  operator's settings arrive the same way and are allowed too (`deny` rules
+  never ask). Which sessions are in that mode is decided from the session's
+  driver (`RunSession#bypass_permissions?`), never from anything the agent
+  says. A session not in that mode is denied: a `blocked` report with the tool
+  and input, and `{"behavior": "deny"}` with a message to carry on without the
+  step if the task allows, and otherwise stop and wait for the operator's
+  answer (`send_session_message`, or a take-over). Paneyard launches no claude
+  session like that today.
 - **codex**: `codex exec` has no permission-prompt hook and never asks for
   approval; with `-s danger-full-access` there is nothing it would ask about.
   A command that fails comes back to the model as a failed tool result, and the
@@ -280,7 +285,10 @@ on a herdr run says herdr did not answer and nothing was sent;
 best effort; `get_run`, `list_runs`, `report_idle` and `job_finished` make no
 herdr call that can fail them.
 
-**Notifications.** `Runner::Local#notify` is best effort as before; with no
+**Notifications.** A process-backend job's idle and end notifications have no
+sound by default (`PANEYARD_UNATTENDED_NOTIFY`,
+[unattended jobs](./unattended-jobs.md#notifications)).
+`Runner::Local#notify` is best effort as before; with no
 herdr there is no notification and the report is recorded as usual. The
 first miss is logged once at info level; later ones are silent until a
 notification gets through again.
@@ -300,8 +308,8 @@ is the everyday way to look at a process-backend job, and it leaves the job
 running. It shows the last lines of the job's transcript, rendered as
 `transcriptTail` is (`Runner::Process.snapshot`), and keeps following it,
 with the agent's status (working, idle, finished) when it changes and each
-new report -- `report_idle`, and the `blocked` report a `permission_prompt`
-makes -- inline as it arrives (`PaneyardPlugin::AttachView`).
+new report -- `report_idle`, and the `blocked` report a denied
+`permission_prompt` makes -- inline as it arrives (`PaneyardPlugin::AttachView`).
 
 It reads only through Paneyard's API, so a job on a remote runner works the
 same: `get_run` with `transcriptFrom` (0 for the start, a previous answer's
@@ -342,16 +350,16 @@ No check runs a real model, apart from the opt-in `--paid` smoke tests.
   this backend in an isolated instance with no herdr, in a repository whose
   `.claude/settings.json` has `ask` rules for `kill` and `rm` (claude still
   asks for those under `bypassPermissions`, as it asked for the real
-  cleanup). The job adds a line and commits, leaves the repository's preview
+  cleanup, and Paneyard allows them). The job adds a line and commits, leaves the repository's preview
   server running, and is told, in Lab's own words, to delete its throwaway
   files. Checks: it committed, it ended itself with `job_finished` rather
-  than waiting at a denied step, the server's `TMPDIR` was its own scratch
-  folder, the server was stopped when the job ended and the run says so,
-  and the folder was removed. Dry by default (the fake agent follows
-  scripted steps; `--calibrate` shows a player that waits at the denial
-  fails). `--paid` runs the real claude on haiku as the job (about a cent a
+  than waiting at a step it asked about, the server's `TMPDIR` was its own scratch
+  folder, the server was stopped when the job ended and the run says so
+  (or the job was allowed to kill it, and did), and the folder was removed. Dry by default (the fake agent follows
+  scripted steps; `--calibrate` shows a player that stops and waits after
+  asking fails). `--paid` runs the real claude on haiku as the job (about a cent a
   run; `--max-usd` caps the estimate); `--insist` asks for the cleanup
-  outright so the model meets the denial; `--app-root` runs it on another
+  outright so the model asks; `--app-root` runs it on another
   checkout's code. On 2026-12-13, paid on the code before this change, haiku
   ran `rm -rf /tmp/...`, was denied with "stop here" and waited, its server
   still running; on this code it finished (with `--insist`, after one
@@ -383,7 +391,7 @@ No check runs a real model, apart from the opt-in `--paid` smoke tests.
   the transcript tail, plain-git worktrees, the sandbox guard.
 - `bin/sandbox verify` drives one process-backend run out of process: it
   reports over real HTTP, its usage is recorded by the recurring reconcile,
-  its permission prompt becomes a blocked report, the sandbox's
+  its permission prompt is allowed without a report, the sandbox's
   `bin/production` is restarted under it and the session carries on, and it is
   taken over and closed.
 
@@ -401,4 +409,5 @@ model answers -- that `total_cost_usd` is cumulative and `usage` per turn, the e
 names. The first real process-backend job should be watched with `get_run`
 for those. (`script/smoke_cleanup --paid` has since shown a denied
 `permission_prompt` steering claude: with the old denial it ended its turn
-and waited; with the current one it skipped the step and finished.)
+and waited; with the next one it skipped the step and finished. Both
+predate bypass sessions being allowed.)

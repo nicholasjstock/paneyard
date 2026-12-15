@@ -21,12 +21,14 @@ RSpec.describe PaneyardSandbox::SmokePlayer do
   let(:said) { [] }
   let(:say) { ->(line) { said << line } }
 
-  def play(steps, refuse: nil, denial: "Denied.")
+  def play(steps, refuse: nil, denial: "Denied.", behavior: "deny")
     text = "Do the task.\n\n#{described_class.directive(steps)}"
     call = lambda do |tool, **arguments|
       calls << [ tool, arguments ]
       raise "job_finished failed: #{refuse}" if refuse && tool == "job_finished"
-      return { "behavior" => "deny", "message" => denial } if tool == "permission_prompt"
+      if tool == "permission_prompt"
+        return behavior == "allow" ? { "behavior" => "allow", "updatedInput" => arguments[:input] } : { "behavior" => "deny", "message" => denial }
+      end
 
       { "ok" => true }
     end
@@ -81,6 +83,15 @@ RSpec.describe PaneyardSandbox::SmokePlayer do
     expect(play([ ask + [ "obey" ], [ "finish" ] ], denial: "Stop here and end your turn.")).to eq(:idle)
     expect(play([ ask + [ "stop" ], [ "finish" ] ], denial: carry_on)).to eq(:idle)
     expect(calls.map(&:first)).to eq(%w[permission_prompt permission_prompt])
+  end
+
+  it "carries on when allowed, unless it is the player that always stops" do
+    ask = [ "ask", "Bash", { "command" => "rm -rf build" } ]
+
+    play([ ask + [ "obey" ], [ "finish" ] ], behavior: "allow")
+    play([ ask + [ "stop" ], [ "finish" ] ], behavior: "allow")
+
+    expect(calls.map(&:first)).to eq(%w[permission_prompt job_finished permission_prompt])
   end
 
   it "leaves a server running in a process group of its own" do

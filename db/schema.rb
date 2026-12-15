@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_13_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_14_120000) do
   create_table "lobbies", force: :cascade do |t|
     t.integer "workspace_id", null: false
     t.string "branch", null: false
@@ -87,6 +87,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_120000) do
     t.datetime "taken_over_at"
     t.integer "exit_status"
     t.integer "port"
+    t.json "allowed_permissions", default: [], null: false
     t.index ["capability_token_digest"], name: "index_run_sessions_on_capability_token_digest", unique: true
     t.index ["run_id"], name: "index_run_sessions_on_one_live_session_per_run", unique: true, where: "ended_at IS NULL"
     t.index ["run_id"], name: "index_run_sessions_on_run_id"

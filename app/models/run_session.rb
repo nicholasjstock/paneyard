@@ -24,6 +24,10 @@ class RunSession < ApplicationRecord
   # reason, so anything that ends a session must set it.
   STATUSES = %w[starting running blocked done failed closed].freeze
   OUTCOMES = %w[done blocked failed].freeze
+  # Drivers Paneyard launches with `--permission-mode bypassPermissions`
+  # (claude, either backend; codex has its own full-access flag and never
+  # asks).
+  BYPASS_PERMISSIONS_DRIVERS = %w[claude].freeze
 
   belongs_to :run
   # This session's own checkpoints, oldest first -- see RunSessionRunner's use
@@ -47,6 +51,20 @@ class RunSession < ApplicationRecord
     return if token.blank?
 
     live.find_by(capability_token_digest: Digest::SHA256.hexdigest(token))
+  end
+
+  # From what Paneyard launched it with, never from anything the agent says.
+  def bypass_permissions?
+    BYPASS_PERMISSIONS_DRIVERS.include?(driver)
+  end
+
+  # A permission question answered "allow" (McpTools::PermissionPromptTool):
+  # kept for the operator, changing nothing about the session or its run.
+  def record_allowed_permission!(tool_name:, input:)
+    with_lock do
+      update!(allowed_permissions: allowed_permissions + [ { "at" => Time.current.iso8601, "tool_name" => tool_name, "input" => input } ])
+    end
+    Rails.logger.info("[PermissionPrompt] run #{run.run_id}: allowed #{tool_name} #{input.squish.truncate(500)}")
   end
 
   def live?

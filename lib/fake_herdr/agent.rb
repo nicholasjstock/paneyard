@@ -65,7 +65,7 @@ module FakeHerdr
   #     user message on stdin: assistant events, any report_idle call, and a
   #     `result` event with a running total_cost_usd and the turn's usage.
   #     `approval` calls Paneyard's permission_prompt tool, as claude's
-  #     --permission-prompt-tool does, and ends the turn denied.
+  #     --permission-prompt-tool does, and ends the turn with the answer.
   #   codex exec --json [resume <id>] -
   #     one turn per process, the input on stdin: thread.started,
   #     turn.started, item.completed agent messages, turn.completed with

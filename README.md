@@ -364,6 +364,7 @@ Everything is optional except herdr and an agent CLI. With the plugin, put these
 | `PANEYARD_ALLOWED_HOSTS` | unset | Extra `Host` names production answers to (comma-separated), for example behind a reverse proxy. |
 | `PANEYARD_RAILS_URL` | `http://127.0.0.1:$PORT` | URL sessions use to reach the orchestrator's MCP endpoint. Keep it in step with `PORT`. |
 | `PANEYARD_MAX_CONCURRENT_RUNS` | `4` | Global cap on live sessions. |
+| `PANEYARD_UNATTENDED_NOTIFY` | `quiet` | The notification when an unattended (process-backend) job goes idle or ends: `quiet` (shown without a sound), `sound`, or `off`. [Details](./docs/unattended-jobs.md#notifications). |
 | `PANEYARD_CLAUDE_MODEL`, `PANEYARD_CODEX_MODEL` | `opus`; none (codex's own default) | Default model per driver; a model picked when queueing wins. |
 | `HERDR_SOCKET_PATH` | the socket herdr gives the plugin, else `~/.config/herdr/herdr.sock` | herdr's socket. |
 | `PANEYARD_RUBY` | bundled runtime | Development links only: fallback Ruby when `[[build]]` has not installed the bundle. |

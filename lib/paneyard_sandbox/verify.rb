@@ -185,8 +185,8 @@ module PaneyardSandbox
     # as a headless `claude -p` speaking stream-json, in a detached process
     # with no herdr pane. It reports over real HTTP; its cost comes from its
     # stream; a permission it asks for through claude's
-    # --permission-prompt-tool reaches /mcp/run's permission_prompt and
-    # becomes a blocked report; this instance's bin/production is restarted
+    # --permission-prompt-tool reaches /mcp/run's permission_prompt, which
+    # allows it without a report; this instance's bin/production is restarted
     # under it and the session goes on; the operator takes it over
     # (`paneyard takeover`) and closes it.
     def verify_process_backend
@@ -204,15 +204,15 @@ module PaneyardSandbox
       @out.puts("    usage: #{JSON.generate(run.dig('session', 'usage'))}")
 
       message(scenario, "[fake-agent: approval] Delete the build directory")
-      run = wait_for_run(scenario) { |detail| detail["checkpoints"].to_a.size >= 2 }
-      expect(run["checkpoints"].last["outcome"] == "blocked" && run["checkpoints"].last["summary"].to_s.include?("Permission needed"),
-        "permission prompt report #{run['checkpoints'].last}")
+      run = wait_for_run(scenario) { |detail| detail["allowedPermissions"] }
+      expect(run["checkpoints"].size == 1 && run.dig("allowedPermissions", 0, "toolName") == "Bash",
+        "permission prompt: #{run['allowedPermissions']}, reports #{run['checkpoints']}")
 
       pid = session_pid(scenario)
       @instance.restart_app!
       expect(Process.getpgid(pid) == pid, "session process #{pid} did not survive the restart")
       message(scenario, "[fake-agent: done] Carry on after the restart")
-      run = wait_for_run(scenario) { |detail| detail["checkpoints"].to_a.size >= 3 }
+      run = wait_for_run(scenario) { |detail| detail["checkpoints"].to_a.size >= 2 }
       expect(run["checkpoints"].last["outcome"] == "done", "after the restart: #{run['checkpoints'].last}")
 
       taken = @admin.call_tool("take_over_session", runId: scenario.run_id, workspace: @workspace)

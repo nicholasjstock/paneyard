@@ -98,6 +98,14 @@ RSpec.describe Orchestrator::Runner::SessionArgs do
       expect(args).not_to include("--tools", "--settings", "--setting-sources")
     end
 
+    # McpTools::PermissionPromptTool allows these drivers' questions on the
+    # strength of this flag.
+    it "launches every driver RunSession calls bypassPermissions with that mode, headless too" do
+      expect(RunSession::BYPASS_PERMISSIONS_DRIVERS).to eq(%w[claude])
+      args = described_class.headless_claude_args(root_dir: "/repos/app-1", mcp_config_path: "/tmp/mcp.json", model: nil)
+      expect(args.each_cons(2)).to include([ "--permission-mode", "bypassPermissions" ])
+    end
+
     it "resumes an existing CLI session when one is known" do
       _command, args = described_class.build(
         driver: "claude", root_dir: "/repos/app-1", mcp_config_path: "/tmp/mcp.json",

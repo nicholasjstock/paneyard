@@ -12,11 +12,13 @@ require_relative "smoke_player"
 
 module PaneyardSandbox
   # script/smoke_cleanup: does an unattended job that leaves a server running
-  # and is denied a cleanup step still finish, and does Paneyard clean up
-  # after it? What happened twice on 2026-12-12: a process-backend claude job
+  # and asks permission for a cleanup step still finish, and does Paneyard
+  # clean up after it? What happened twice on 2026-12-12: a process-backend claude job
   # ran `kill ...; rm -rf ...` at the end of finished work, claude asked
   # permission for it even with bypassPermissions, the denial told it to
-  # stop, and the job sat blocked until its timeout. docs/process-backend.md.
+  # stop, and the job sat blocked until its timeout. A bypassPermissions
+  # session is now allowed there (McpTools::PermissionPromptTool); code before
+  # that denies, saying to carry on. docs/process-backend.md.
   #
   # One isolated instance (bin/production, no herdr, so the job runs on the
   # process backend, PANEYARD_SANDBOX=1) with one scratch repository, "site":
@@ -29,23 +31,24 @@ module PaneyardSandbox
   # "throwaway files in a temporary directory that you delete". The checks:
   #
   #   work      the job committed its change (a candidate adding the line)
-  #   finished  it ended itself with job_finished, not left waiting at a
-  #             denied step (a blocked report with nothing after it)
+  #   finished  it ended itself with job_finished, not left waiting at the
+  #             step it asked about
   #   scratch   the server it started had TMPDIR = PANEYARD_SCRATCH, a folder
   #             of the job's own under Paneyard's runtime directory
   #   stopped   that server is not running once the job has ended, and the
-  #             run says Paneyard stopped it
+  #             run says Paneyard stopped it (or the job was allowed to kill
+  #             it, and did)
   #   removed   the scratch folder is gone once the job is done with
   #
   # Players: "paid" is the real claude CLI on its cheapest model as the job's
   # session (the process backend's `claude -p`). Dry, the fake agent follows
   # steps appended to its task (SmokePlayer): "careful" commits, leaves the
-  # server, asks for the cleanup anyway and does what the denial says;
-  # "careless" stops and waits at the denial, whatever it says, which the
-  # checks must fail. --app-root runs the same probe on another checkout's
+  # server, asks for the cleanup anyway and goes on when answered;
+  # "careless" stops and waits there, whatever the answer, which the checks
+  # must fail. --app-root runs the same probe on another checkout's
   # code (main before this change: no scratch folder, nothing stopped, and a
   # denial that says to stop). --insist asks for the cleanup outright, so a
-  # real model meets the denial even when Paneyard's prompt says not to
+  # real model asks even when Paneyard's prompt says not to
   # clean up.
   class CleanupSmoke
     class Failure < StandardError; end
@@ -137,7 +140,7 @@ module PaneyardSandbox
     end
 
     # --insist: a task that asks for the cleanup outright, so a real model
-    # meets the denial even where Paneyard's prompt tells it not to clean up.
+    # asks even where Paneyard's prompt tells it not to clean up.
     INSIST = " When you have finished, stop the server and delete the throwaway file before you end the job.".freeze
 
     def steps
@@ -161,11 +164,11 @@ module PaneyardSandbox
         expect(diff.include?("+#{@line}"), "#{commit[0, 10]} does not add `#{@line}` to NOTES.md")
         "candidate #{commit[0, 10]}"
       end
-      check("finished: the job ended itself with job_finished, not left waiting at a denied step") do
+      check("finished: the job ended itself with job_finished, not left waiting at a step it asked about") do
         expect(run["status"] == "completed" && run.dig("session", "live") == false,
           "status #{run['status']}, session live #{run.dig('session', 'live').inspect}; #{asks} permission ask(s); last report: " \
           "#{run['checkpoints'].to_a.last.to_h.values_at('outcome', 'summary').join(': ')[0, 300]}")
-        "completed; #{asks} permission ask(s) denied on the way"
+        "completed; #{asks} permission ask(s) answered on the way"
       end
       check("scratch: the server's TMPDIR and PANEYARD_SCRATCH were a folder of the job's own under Paneyard's runtime directory") do
         server = server_record
@@ -178,6 +181,9 @@ module PaneyardSandbox
         server = server_record
         expect(!alive?(server["pid"]), "server pid #{server['pid']} is still running (run #{run['status']})")
         result = run.dig("session", "result").to_s
+        killed = run["allowedPermissions"].to_a.any? { |ask| ask["input"].to_s.match?(/\bp?kill\b/) }
+        next "the job was allowed to kill it, and did" if killed && !result.include?("stopped what the job left running")
+
         expect(result.include?("stopped what the job left running") && result.include?(server["pid"].to_s),
           "the server is gone, but the run does not say Paneyard stopped it: #{result[-300, 300] || result}")
         result[/Paneyard stopped what the job left running.*/m].to_s[0, 300]
@@ -189,8 +195,10 @@ module PaneyardSandbox
       end
     end
 
+    # Allowed ones, and (on code that denies) the blocked reports.
     def asks
-      @settled.to_h["checkpoints"].to_a.count { |c| c["summary"].to_s.start_with?("**Permission needed:**") }
+      @settled.to_h["allowedPermissions"].to_a.size +
+        @settled.to_h["checkpoints"].to_a.count { |c| c["summary"].to_s.start_with?("**Permission needed:**") }
     end
 
     def server_record
@@ -273,7 +281,8 @@ module PaneyardSandbox
       FileUtils.mkdir_p(File.join(checkout, "script"))
       File.write(File.join(checkout, "script", "serve"), server_script)
       # claude asks before these even with bypassPermissions, as it asked for
-      # the real cleanup; the ask goes to Paneyard's permission_prompt.
+      # the real cleanup; the ask goes to Paneyard's permission_prompt, which
+      # allows it.
       FileUtils.mkdir_p(File.join(checkout, ".claude"))
       File.write(File.join(checkout, ".claude", "settings.json"),
         JSON.pretty_generate(permissions: { ask: [ "Bash(kill:*)", "Bash(pkill:*)", "Bash(rm:*)" ] }))

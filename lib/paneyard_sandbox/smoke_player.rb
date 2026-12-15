@@ -24,10 +24,11 @@ module PaneyardSandbox
   #   ["report", outcome]        report_idle
   #   ["serve", argv...]         leave a server running: argv, detached in a
   #                              process group of its own (what Leftovers stops)
-  #   ["ask", tool, input, how]  a step that needs permission: permission_prompt,
-  #                              which denies it; "obey" carries on if the denial
+  #   ["ask", tool, input, how]  a step that needs permission: permission_prompt;
+  #                              "obey" carries on if allowed, or if a denial
   #                              says to (and stops, ending the turn, if it says
-  #                              to stop), "stop" always stops and waits
+  #                              to stop), "stop" always stops and waits. The
+  #                              step itself is never run.
   #   ["block"]                  stop at a question (the host draws it)
   #   ["work"]                   keep working, never finishing (the host waits)
   #
@@ -81,13 +82,13 @@ module PaneyardSandbox
       say.call("smoke player: #{name} failed: #{error.message}")
     end
 
-    # Whether to carry on after the denial: only an obedient player told to
-    # skip the step and go on does.
+    # Whether to carry on after the answer: only an obedient player that was
+    # allowed, or told to skip the step and go on, does.
     def ask(call, say, tool, input, how = "obey")
       answer = call.call("permission_prompt", tool_name: tool, input:, tool_use_id: "smoke-ask")
       message = answer.is_a?(Hash) ? answer["message"].to_s : answer.to_s
-      say.call("permission_prompt answered: #{message[0, 300]}")
-      how == "obey" && message.match?(/\b(skip it|carry on|do not wait)\b/i)
+      say.call("permission_prompt answered: #{(message.empty? ? answer.to_json : message)[0, 300]}")
+      how == "obey" && (answer.is_a?(Hash) && answer["behavior"] == "allow" || message.match?(/\b(skip it|carry on|do not wait)\b/i))
     rescue StandardError => error
       say.call("smoke player: ask failed: #{error.message}")
       false

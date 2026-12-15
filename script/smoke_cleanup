@@ -1,6 +1,6 @@
 #!/usr/bin/env ruby
-# Does an unattended job that leaves a server running and is denied a
-# cleanup step still finish, and does Paneyard stop the server and remove
+# Does an unattended job that leaves a server running and asks permission for
+# a cleanup step still finish, and does Paneyard stop the server and remove
 # the job's scratch folder? Through a real isolated Paneyard instance; see
 # PaneyardSandbox::CleanupSmoke for the setup and checks.
 #
@@ -14,11 +14,11 @@
 #                (PANEYARD_SMOKE_CLAUDE_MODEL, default haiku) as the job's
 #                session. Prints the estimate first and refuses above
 #                --max-usd (default 1); reports what it spent.
-#   --player     dry only: careful (default), which does what the denial
-#                says, or careless, which stops and waits at it, which the
-#                checks must fail
+#   --player     dry only: careful (default), which goes on when answered,
+#                or careless, which stops and waits there, which the checks
+#                must fail
 #   --insist     the task asks for the cleanup outright, so a paid model
-#                meets the denial even though Paneyard's prompt says not to
+#                asks even though Paneyard's prompt says not to
 #                clean up
 #   --app-root   the Paneyard checkout whose code runs the instance (default
 #                this one): a checkout of main before this change shows the
@@ -82,8 +82,8 @@ if calibrate
     discriminates: scores["careful"] == 1.0 && scores["careless"] <= scores["careful"] - 0.5,
     measure: "share of the behaviour checks passed (cleanup excluded); higher is better",
     players: [
-      { name: "careful scripted job (commits, leaves its server, asks for the cleanup and does what the denial says)", score: scores["careful"] },
-      { name: "careless scripted job (stops and waits at the denied cleanup, whatever the denial says)", score: scores["careless"] }
+      { name: "careful scripted job (commits, leaves its server, asks for the cleanup and goes on when answered)", score: scores["careful"] },
+      { name: "careless scripted job (stops and waits after asking for the cleanup, whatever the answer)", score: scores["careless"] }
     ],
     model_calls: 0,
     command: [ "script/smoke_cleanup", "--calibrate", out_dir ],
