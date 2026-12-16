@@ -2,6 +2,7 @@
 # Everything a change to this repo should pass before it is merged, runnable
 # from the worktree it was made in without touching the production instance:
 #
+#   bundle install           only if the lockfile names a gem that is missing
 #   bundle exec rspec        unit, service, job, request and the
 #                            in-process run lifecycle (spec/integration)
 #   bin/rubocop
@@ -31,6 +32,8 @@ end
 github_actions = ENV["GITHUB_ACTIONS"] == "true"
 
 steps = [
+  # The check runs in a fresh clone, so a commit that adds or bumps a gem has to install it here.
+  [ "bundle", [ "sh", "-c", "bundle check || bundle install" ] ],
   [ "rspec", %w[bundle exec rspec] ],
   [ "rubocop", %w[bin/rubocop] ],
   [ "git diff --check", [ "git", "diff", "--check", *diff_base ] ],
