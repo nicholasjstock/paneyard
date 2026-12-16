@@ -1967,4 +1967,14 @@ module PaneyardPlugin
   end
 end
 
-exit PaneyardPlugin::Cli.start(ARGV) if $PROGRAM_NAME == __FILE__
+if $PROGRAM_NAME == __FILE__
+  # What the operator types (a task, a message to a session) is UTF-8
+  # whatever locale herdr or the shell started this with: with none, Ruby
+  # reads it as US-ASCII and JSON.generate refuses its first non-ASCII
+  # character.
+  Encoding.default_external = Encoding::UTF_8
+  Encoding.default_internal = Encoding::UTF_8
+  [ $stdin, $stdout, $stderr ].each { |io| io.set_encoding(Encoding::UTF_8) }
+  ARGV.map! { |arg| arg.dup.force_encoding(Encoding::UTF_8) }
+  exit PaneyardPlugin::Cli.start(ARGV)
+end
