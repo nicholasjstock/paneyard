@@ -17,6 +17,12 @@
 # so a signal to the group reaches every process the command started. When
 # the command ends, for whatever reason, whatever it left behind in the group
 # is killed: a command session leaves nothing running.
+#
+# launch.json is read as UTF-8 whatever the locale this was started with (with
+# none, Ruby's default is US-ASCII, and the command could not be read).
+Encoding.default_external = Encoding::UTF_8
+Encoding.default_internal = Encoding::UTF_8
+
 require "json"
 require "time"
 

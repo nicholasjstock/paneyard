@@ -157,9 +157,10 @@ module Orchestrator
       end
 
       # The operator's own environment, as an agent's process session gets it
-      # (Runner::Process.environment), and the caller's on top.
+      # (Runner::Process.environment), with a UTF-8 locale when it names none
+      # (Locale), and the caller's on top.
       def environment(extra)
-        env = ShellEnvironment.for(HerdrSessions.session_env)
+        env = Locale.for(ShellEnvironment.for(HerdrSessions.session_env))
         env.merge(extra.to_h.to_h { |key, value| [ key.to_s, value.to_s ] })
       end
 

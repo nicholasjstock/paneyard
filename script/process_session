@@ -27,6 +27,16 @@
 #
 # This script leads the session's process group, so SIGTERM to the group
 # (Runner::Local#terminate) ends it and the CLI together.
+#
+# Every file and pipe here is UTF-8 by this script's own choice, whatever
+# locale it was started with: with no LANG or LC_* Ruby's default is
+# US-ASCII, and JSON.generate then refuses the first character of a brief
+# outside ASCII. Input that is not valid UTF-8 has the bad bytes replaced,
+# with a note on stderr (supervisor.log), rather than ending the session.
+Encoding.default_external = Encoding::UTF_8
+Encoding.default_internal = Encoding::UTF_8
+[ $stdin, $stdout, $stderr ].each { |io| io.set_encoding(Encoding::UTF_8) }
+
 require "fileutils"
 require "json"
 require "time"
@@ -37,7 +47,7 @@ class ProcessSession
 
   def initialize(dir)
     @dir = dir
-    @launch = JSON.parse(File.read(File.join(dir, "launch.json")))
+    @launch = JSON.parse(read_text(File.join(dir, "launch.json")))
     @inbox = File.join(dir, "inbox")
     FileUtils.mkdir_p(File.join(@inbox, "delivered"))
     @events = File.open(File.join(dir, "events.jsonl"), "a")
@@ -104,7 +114,7 @@ class ProcessSession
   # `alive` says the CLI is gone.
   def each_input(alive:)
     prompt = @launch["prompt_path"]
-    deliver(File.read(prompt)) { |text| yield text } if prompt && File.exist?(prompt)
+    deliver(read_text(prompt)) { |text| yield text } if prompt && File.exist?(prompt)
     while alive.call
       pending = Dir.glob(File.join(@inbox, "*.json")).sort
       if pending.empty?
@@ -112,7 +122,7 @@ class ProcessSession
         next
       end
       pending.each do |path|
-        text = JSON.parse(File.read(path)).fetch("text").to_s
+        text = JSON.parse(read_text(path)).fetch("text").to_s
         File.rename(path, File.join(@inbox, "delivered", File.basename(path)))
         deliver(text) { |input| yield input }
         break unless alive.call
@@ -121,9 +131,24 @@ class ProcessSession
   end
 
   def deliver(text)
+    text = valid_text(text, "an input")
     event("type" => "paneyard_input", "at" => Time.now.utc.iso8601, "chars" => text.length,
       "text" => text.length > INPUT_RECORD_CHARS ? "#{text[0, INPUT_RECORD_CHARS]}\n[... #{text.length - INPUT_RECORD_CHARS} more characters]" : text)
     yield text
+  end
+
+  def read_text(path)
+    File.read(path, mode: "r:UTF-8")
+  end
+
+  # `text` as valid UTF-8: any bytes that are not are replaced with U+FFFD,
+  # and stderr says so.
+  def valid_text(text, what)
+    text = text.dup.force_encoding(Encoding::UTF_8)
+    return text if text.valid_encoding?
+
+    warn "process_session: #{what} was not valid UTF-8; replaced its invalid bytes with U+FFFD and went on"
+    text.scrub
   end
 
   def spawn_cli(argv, **io)
@@ -135,6 +160,8 @@ class ProcessSession
       reader.each_line do |line|
         line = line.chomp
         next if line.empty?
+
+        line = valid_text(line, "a line of the CLI's output")
 
         @lock.synchronize { @events.puts(line) }
         yield line if block_given?
