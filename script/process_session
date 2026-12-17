@@ -213,13 +213,13 @@ class ProcessSession
   end
 
   # The opencode session id from a session.created, session.updated, or any
-  # event that carries sessionID.
+  # event that carries sessionID. Plain Ruby: no Rails, so no .presence.
   def opencode_session_id(line)
     event = JSON.parse(line)
     return unless event.is_a?(Hash)
 
-    event["sessionID"].presence ||
-      event.dig("properties", "info", "id").presence
+    id = event["sessionID"] || event.dig("properties", "info", "id")
+    id if id && !id.empty?
   rescue JSON::ParserError
     nil
   end
