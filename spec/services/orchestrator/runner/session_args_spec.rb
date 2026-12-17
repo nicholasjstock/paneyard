@@ -4,10 +4,15 @@ RSpec.describe Orchestrator::Runner::SessionArgs do
   let(:mcp_url) { "http://127.0.0.1:7263/mcp" }
 
   describe ".build" do
-    it "rejects opencode, which it no longer launches" do
-      expect do
-        described_class.build(driver: "opencode", root_dir: "/tmp", mcp_config_path: "/tmp/x.json", capability_token: "t", mcp_url:, model: nil)
-      end.to raise_error(ArgumentError, /unsupported driver/)
+    it "builds an opencode command for the interactive (herdr) backend" do
+      command, args = described_class.build(
+        driver: "opencode", root_dir: "/repos/app-1", mcp_config_path: "/tmp/x.json",
+        capability_token: "t", mcp_url:, model: nil
+      )
+      expect(command).to eq("opencode")
+      expect(args.first).to eq("run")
+      expect(args).to include("--auto")
+      expect(args).to include("--dir", "/repos/app-1")
     end
 
     it "rejects an unknown driver" do

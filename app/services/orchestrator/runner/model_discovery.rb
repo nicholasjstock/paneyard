@@ -28,6 +28,7 @@ module Orchestrator
         case driver
         when "claude" then claude_models
         when "codex" then codex_models
+        when "opencode" then opencode_models
         else []
         end
       rescue StandardError => error
@@ -63,6 +64,15 @@ module Orchestrator
           .reject { |model| model["slug"].blank? || model["visibility"] == "hide" }
           .sort_by { |model| model["priority"] || Float::INFINITY }
           .map { |model| option(model["slug"], model["display_name"]) }
+      end
+
+      # `opencode models` prints one model id per line; no structured JSON
+      # command exists, so this is the only way to get the list from the CLI.
+      def opencode_models
+        output = capture("opencode", "models")
+        return [] unless output
+
+        output.lines.map(&:strip).reject(&:empty?).map { |id| option(id) }
       end
 
       # The id is what goes on the command line; the label shows it next to the

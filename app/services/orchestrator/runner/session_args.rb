@@ -34,6 +34,10 @@ module Orchestrator
       # `env` (a run's scratch folder as TMPDIR, Runner::Scratch) likewise
       # goes in the CLI's config, for the commands it runs: claude's
       # --settings `env`, codex's shell_environment_policy.set.
+      #
+      # opencode's MCP config travels through XDG_CONFIG_HOME pointing at a
+      # per-session directory Paneyard writes before launch; the process
+      # backend sets that env var on the spawned process directly.
       def build(driver:, root_dir:, mcp_config_path:, capability_token:, mcp_url:, model:, resume_session_id: nil, mcp_endpoint: "run",
         env: {})
         raise ArgumentError, "unsupported MCP endpoint: #{mcp_endpoint.inspect}" unless MCP_ENDPOINTS.include?(mcp_endpoint)
@@ -41,6 +45,7 @@ module Orchestrator
         case driver
         when "claude" then [ "claude", claude_args(root_dir:, mcp_config_path:, resume_session_id:, model:) + claude_env_args(env) ]
         when "codex" then [ "codex", codex_args(root_dir:, mcp_url:, capability_token:, resume_session_id:, model:, mcp_endpoint:, env:) ]
+        when "opencode" then [ "opencode", opencode_args(root_dir:, model:, resume_session_id:) ]
         else raise ArgumentError, "unsupported driver: #{driver.inspect}"
         end
       end
@@ -192,6 +197,63 @@ module Orchestrator
         File.write(path, "#{JSON.pretty_generate(config)}\n")
         File.chmod(0o600, path)
         path
+      end
+
+      # Interactive opencode (herdr backend). The MCP config must arrive via
+      # XDG_CONFIG_HOME, which a herdr pane cannot receive as env -- the
+      # operator's own config is used as-is for interactive sessions (MCP
+      # connections at /mcp/admin need no credentials). A session that needs
+      # /mcp/run must run on the process backend.
+      #
+      # --auto approves every permission not explicitly denied, matching the
+      # bypassPermissions mode claude and codex use.
+      def opencode_args(root_dir:, model:, resume_session_id: nil)
+        [
+          "run",
+          *model_args("--model", model),
+          "--auto",
+          *("-s" if resume_session_id), *(resume_session_id if resume_session_id),
+          "--dir", root_dir
+        ].compact
+      end
+
+      # The process backend's headless opencode run. opencode's --format json
+      # streams one JSON event per line to stdout, which script/process_session
+      # captures in events.jsonl. --auto approves all permissions so the job
+      # never blocks waiting for a prompt nobody will see.
+      #
+      # The MCP config is not on the command line: it is in XDG_CONFIG_HOME,
+      # written per-session by write_opencode_mcp_config before the process
+      # starts, so each job gets its own capability token.
+      #
+      # `--session` resumes a previous opencode session by id.
+      def headless_opencode_args(model:, resume_session_id: nil)
+        [
+          "run",
+          "--format", "json",
+          *model_args("--model", model),
+          "--auto",
+          *[ "--session", resume_session_id ].compact.then { |a| a.empty? ? [] : a }
+        ]
+      end
+
+      # Writes an opencode config to `config_dir/opencode/opencode.jsonc`,
+      # registering Paneyard's MCP server with the job's capability token.
+      # Returns the config_dir path (set as XDG_CONFIG_HOME in the process env).
+      #
+      # The config carries only the MCP server; providers and models come from
+      # the operator's real config, which the process also reads (opencode
+      # merges configs from multiple paths).
+      def write_opencode_mcp_config(config_dir, capability_token, mcp_url:, mcp_endpoint: "run")
+        dir = File.join(config_dir, "opencode")
+        FileUtils.mkdir_p(dir)
+        path = File.join(dir, "opencode.jsonc")
+        server = { "type" => "remote", "url" => "#{mcp_url}/#{mcp_endpoint}", "enabled" => true }
+        server["headers"] = { "Authorization" => "Bearer #{capability_token}" } if mcp_endpoint == "run"
+        config = { "mcp" => { "paneyard" => server } }
+        File.write(path, "#{JSON.pretty_generate(config)}\n")
+        File.chmod(0o600, path)
+        config_dir
       end
     end
   end

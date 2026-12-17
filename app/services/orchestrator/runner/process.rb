@@ -131,8 +131,8 @@ module Orchestrator
       # --- sessions -----------------------------------------------------------
 
       # SessionLauncher.open's answer: the runtime files the CLI reads (the
-      # MCP config for claude, the prompt) and the session directory. A
-      # workspace layout has nothing to be built in, so it is not used.
+      # MCP config for claude/opencode, the prompt) and the session directory.
+      # A workspace layout has nothing to be built in, so it is not used.
       def open(spec, runtime_root:)
         id = spec.fetch(:herdr_pane_id)
         dir = session_dir(runtime_root, id)
@@ -140,8 +140,16 @@ module Orchestrator
         runtime_dir = File.join(runtime_root.to_s, Attachments.sanitize_run_id(spec.fetch(:run_id)))
         FileUtils.mkdir_p(runtime_dir)
         mcp_config_path = File.join(runtime_dir, "mcp.json")
-        if spec.fetch(:driver) == "claude"
+        case spec.fetch(:driver)
+        when "claude"
           SessionArgs.write_claude_mcp_config(mcp_config_path, spec[:capability_token], mcp_url: spec.fetch(:mcp_url))
+        when "opencode"
+          # opencode reads its MCP config from XDG_CONFIG_HOME; write it to a
+          # per-session directory named after the session id so concurrent jobs
+          # never share a config directory.
+          xdg_config_home = File.join(runtime_dir, "xdg-config")
+          SessionArgs.write_opencode_mcp_config(xdg_config_home, spec[:capability_token], mcp_url: spec.fetch(:mcp_url))
+          mcp_config_path = xdg_config_home # stored in launch.json as "mcp_config_path"
         end
         if spec[:prompt]
           prompt_path = File.join(runtime_dir, "prompt.txt")
@@ -197,7 +205,11 @@ module Orchestrator
         SessionLauncher.trust_folder!(spec.fetch(:driver), spec.fetch(:cwd))
 
         scratch = Scratch.create!(runtime_root, spec.fetch(:run_id))
-        pid = ::Process.spawn(environment(runtime_root).merge(Scratch.env(scratch, brief_dir: spec[:brief_dir])), RbConfig.ruby, Rails.root.join("script", "process_session").to_s, dir, *agent_prefix,
+        extra_env = Scratch.env(scratch, brief_dir: spec[:brief_dir])
+        # opencode reads its per-session MCP config from XDG_CONFIG_HOME; set
+        # it here so the spawned process (not the whole daemon) gets it.
+        extra_env["XDG_CONFIG_HOME"] = mcp_config_path if spec.fetch(:driver) == "opencode"
+        pid = ::Process.spawn(environment(runtime_root).merge(extra_env), RbConfig.ruby, Rails.root.join("script", "process_session").to_s, dir, *agent_prefix,
           unsetenv_others: true, pgroup: true, chdir: spec.fetch(:cwd), in: File::NULL,
           out: [ File.join(dir, "supervisor.log"), "a" ], err: [ File.join(dir, "supervisor.log"), "a" ])
         ::Process.detach(pid)
@@ -221,6 +233,13 @@ module Orchestrator
         when "codex"
           record.merge("exec_argv" => [ *agent_prefix_for("codex"), *SessionArgs.headless_codex_args(
             mcp_url: spec.fetch(:mcp_url), capability_token: spec[:capability_token], model: spec.fetch(:model)
+          ) ])
+        when "opencode"
+          # `argv` is passed to script/process_session as the agent command.
+          # XDG_CONFIG_HOME is set in the spawned process's env (not on the
+          # command line) by launch_once, using mcp_config_path stored here.
+          record.merge("argv" => [ *agent_prefix_for("opencode"), *SessionArgs.headless_opencode_args(
+            model: spec.fetch(:model), resume_session_id: spec[:resume_session_id]
           ) ])
         else raise LaunchError, "unsupported driver: #{driver.inspect}"
         end
@@ -362,7 +381,9 @@ module Orchestrator
       # and codex's turns are paneyard_turn_end; claude's total_cost_usd is
       # the process's running total (so the last one is the session's), and
       # its per-turn `usage` and codex's turn.completed `usage` are summed.
-      # codex reports no cost.
+      # codex reports no cost. opencode uses `session.idle` for each turn
+      # end, `sessionID` as its session id, and `message.updated` on the
+      # final assistant message for cost and token usage.
       def read_events(dir)
         parsed = { inputs: 0, turns: 0, cli_session_id: nil, exit_status: nil }
         usage = { "input_tokens" => 0, "output_tokens" => 0, "cache_read_input_tokens" => 0, "cache_creation_input_tokens" => 0 }
@@ -371,6 +392,8 @@ module Orchestrator
         if File.exist?(path)
           File.foreach(path) do |line|
             event = parse(line) or next
+            # opencode events carry sessionID on most events; pick it up early.
+            parsed[:cli_session_id] ||= event["sessionID"] if event["sessionID"].present?
             case event["type"]
             when "paneyard_input" then parsed[:inputs] += 1
             when "paneyard_turn_end" then parsed[:turns] += 1
@@ -385,6 +408,22 @@ module Orchestrator
               add_usage(usage, event["usage"])
             when "turn.completed"
               add_usage(usage, event["usage"]&.then { |u| u.merge("cache_read_input_tokens" => u["cached_input_tokens"]) })
+            # opencode: each idle event is one completed turn
+            when "session.idle"
+              parsed[:turns] += 1
+            # opencode: accumulate cost and tokens from the final assistant message
+            when "message.updated"
+              msg = event.dig("properties", "info")
+              next unless msg.is_a?(Hash) && msg["role"] == "assistant"
+
+              msg_usage = msg["tokens"] || {}
+              add_usage(usage, {
+                "input_tokens" => msg_usage["input"].to_i,
+                "output_tokens" => msg_usage["output"].to_i,
+                "cache_read_input_tokens" => msg_usage["cache_read"].to_i,
+                "cache_creation_input_tokens" => msg_usage["cache_write"].to_i
+              })
+              cost = msg["cost"].to_f if msg.key?("cost")
             end
           end
         end
@@ -424,6 +463,23 @@ module Orchestrator
         when "item.completed" then render_codex_item(event["item"] || {})
         when "turn.completed" then "[turn done: #{event.dig('usage', 'input_tokens')} in, #{event.dig('usage', 'output_tokens')} out]"
         when "turn.failed", "error" then "[#{event['type']}: #{event.dig('error', 'message') || event['message']}]"
+        # opencode events
+        when "session.created" then "[opencode session #{event['sessionID']}]"
+        when "session.idle" then "[turn done]"
+        when "session.error"
+          err = event.dig("properties", "error")
+          err ? "[session.error: #{err['name']}: #{err.dig('data', 'message')}]" : "[session.error]"
+        when "message.updated"
+          msg = event.dig("properties", "info")
+          next [] unless msg.is_a?(Hash) && msg["role"] == "assistant"
+
+          parts = Array(msg["parts"]).filter_map do |part|
+            case part["type"]
+            when "text" then part["text"]
+            when "tool" then "* #{part['tool']} (#{part['callID']})"
+            end
+          end
+          parts.join("\n").presence
         end
         return [] if text.to_s.empty?
 

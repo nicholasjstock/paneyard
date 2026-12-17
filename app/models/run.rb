@@ -16,7 +16,7 @@ class Run < ApplicationRecord
     pull_request_url last_pull_request_comment_id
   ]
 
-  LAUNCHER_VARIANTS = %w[claude codex].freeze
+  LAUNCHER_VARIANTS = %w[claude codex opencode].freeze
   # A command session's launcher_variant (queue_run's kind command,
   # Orchestrator::CommandSession): a command, no agent.
   COMMAND = "command".freeze

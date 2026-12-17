@@ -23,9 +23,14 @@ RSpec.describe McpTools::ListModelsTool do
     expect(response.structured_content).to eq(driver: "codex", defaultModel: nil, models: [])
   end
 
-  it "refuses a driver it does not launch" do
+  it "lists opencode models with no default model" do
+    create_workspace(prefix: "list-models-opencode")
+    allow(Orchestrator::Runner::ModelDiscovery).to receive(:models_for).with("opencode")
+      .and_return([ { "id" => "opencode/big-pickle", "label" => "opencode/big-pickle" } ])
+
     response = described_class.call(driver: "opencode", server_context: {})
 
-    expect(response.error?).to be(true)
+    expect(response.structured_content).to eq(driver: "opencode", defaultModel: nil,
+      models: [ { id: "opencode/big-pickle", label: "opencode/big-pickle" } ])
   end
 end

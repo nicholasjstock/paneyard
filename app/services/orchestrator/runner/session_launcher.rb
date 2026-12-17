@@ -105,9 +105,16 @@ module Orchestrator
         runtime_dir = File.join(runtime_root.to_s, Attachments.sanitize_run_id(spec.fetch(:run_id)))
         FileUtils.mkdir_p(runtime_dir)
         mcp_config_path = File.join(runtime_dir, "mcp.json")
-        if spec.fetch(:driver) == "claude"
+        case spec.fetch(:driver)
+        when "claude"
           SessionArgs.write_claude_mcp_config(mcp_config_path, spec[:capability_token], mcp_url: spec.fetch(:mcp_url),
             mcp_endpoint: spec.fetch(:mcp_endpoint, "run"))
+        when "opencode"
+          # opencode's MCP config travels via XDG_CONFIG_HOME; for herdr
+          # interactive sessions the pane has no env from Paneyard and uses
+          # the operator's own opencode config as-is. The process backend sets
+          # XDG_CONFIG_HOME in the spawned process (Runner::Process#launch_once).
+          # Nothing to write here for the herdr path; mcp_config_path is unused.
         end
 
         if spec[:prompt]
@@ -313,8 +320,12 @@ module Orchestrator
       # A config problem should not mask the launch. If trust could not be
       # recorded, the normal launch diagnostics will show claude's prompt, and
       # codex's is still answered by dismiss_codex_trust_prompt!.
+      # opencode uses --auto to bypass permission prompts; no trust file needed.
       def trust_folder!(driver, dir)
-        { "claude" => ClaudeTrust, "codex" => CodexTrust }.fetch(driver).trust!(dir)
+        trust_module = { "claude" => ClaudeTrust, "codex" => CodexTrust }[driver]
+        return unless trust_module
+
+        trust_module.trust!(dir)
       rescue StandardError => error
         Rails.logger.warn("[SessionLauncher] could not mark #{dir} as trusted for #{driver}: #{error.message}")
       end

@@ -45,6 +45,7 @@ module Orchestrator
         case driver.to_s
         when "claude" then save_claude(target, cwd)
         when "codex" then save_codex(target, cwd, since)
+        when "opencode" then save_opencode(target, cwd)
         else []
         end
       end
@@ -117,6 +118,25 @@ module Orchestrator
         ENV["CODEX_HOME"].presence || File.join(Dir.home, ".codex")
       end
 
+      # opencode keeps its sessions in a SQLite database rather than files; the
+      # closest export we have is `opencode export <sessionID>`, which writes
+      # JSON to stdout. We identify the session by the cli_session_id recorded
+      # in the process stream, which opencode's session.created event carries.
+      # If we cannot find or export it, we return an empty list (transcripts
+      # are best-effort: the evidence is what matters).
+      def save_opencode(target, _cwd)
+        # The session id is not passed here (only cwd and since); opencode
+        # sessions are identified by the worktree directory (each run gets its
+        # own worktree), which opencode records as the project dir.  Since we
+        # have no session-id argument and can't scan the DB from here, we export
+        # whatever opencode lists as recent sessions for this worktree by
+        # running `opencode session list`.  For now we skip: the events.jsonl
+        # captured by script/process_session already holds the full stream and
+        # is kept beside the run's other runtime files, so the session's work is
+        # always readable from there.
+        []
+      end
+
       # --- Moving a run (RunTransfer, Orchestrator::RunMove) ------------------
 
       # Every file saved for the run, for the machine it moves to:
@@ -154,12 +174,16 @@ module Orchestrator
         Array(transcripts).each do |transcript|
           driver = transcript.fetch("driver").to_s
           relative = safe_relative(transcript.fetch("path").to_s)
-          next skipped << "#{driver}/#{transcript['path']}: not a plain relative path" unless relative && %w[claude codex].include?(driver)
+          next skipped << "#{driver}/#{transcript['path']}: not a plain relative path" unless relative && %w[claude codex opencode].include?(driver)
 
           content = transcript.fetch("content").to_s.b
           saved << write(File.join(dir(runtime_root, run_id), driver, relative), content)
           content = relocate(content, from: source_cwd.to_s, to: cwd.to_s) if relative.end_with?(".jsonl") && source_cwd.present?
-          destinations = driver == "claude" ? claude_destinations(cwd, relative) : [ codex_destination(relative) ]
+          destinations = case driver
+          when "claude" then claude_destinations(cwd, relative)
+          when "codex" then [ codex_destination(relative) ]
+          else [] # opencode: session db not file-based; nothing to place
+          end
           destinations.each do |destination|
             Sandbox.guard_path!(destination, "write a CLI transcript to")
             placed << write(destination, content)

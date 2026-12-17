@@ -63,8 +63,22 @@ RSpec.describe Orchestrator::Runner::ModelDiscovery do
     end
   end
 
-  it "lists nothing for opencode, which is no longer a driver" do
-    expect(described_class.models_for("opencode")).to eq([])
+  describe "opencode" do
+    it "lists models from `opencode models` output" do
+      allow(described_class).to receive(:capture).with("opencode", "models")
+        .and_return("9router/oc/deepseek-v4-flash-free\nopencode/big-pickle\n")
+
+      expect(described_class.models_for("opencode")).to eq([
+        { "id" => "9router/oc/deepseek-v4-flash-free", "label" => "9router/oc/deepseek-v4-flash-free" },
+        { "id" => "opencode/big-pickle", "label" => "opencode/big-pickle" }
+      ])
+    end
+
+    it "lists nothing when opencode is not installed" do
+      allow(described_class).to receive(:capture).with("opencode", "models").and_return(nil)
+
+      expect(described_class.models_for("opencode")).to eq([])
+    end
   end
 
   describe ".capture" do
