@@ -408,22 +408,19 @@ module Orchestrator
               add_usage(usage, event["usage"])
             when "turn.completed"
               add_usage(usage, event["usage"]&.then { |u| u.merge("cache_read_input_tokens" => u["cached_input_tokens"]) })
-            # opencode: each idle event is one completed turn
-            when "session.idle"
+            # opencode --format json events: step_finish is one completed turn;
+            # tokens and cost come from part.tokens / part.cost on step_finish.
+            when "step_finish"
               parsed[:turns] += 1
-            # opencode: accumulate cost and tokens from the final assistant message
-            when "message.updated"
-              msg = event.dig("properties", "info")
-              next unless msg.is_a?(Hash) && msg["role"] == "assistant"
-
-              msg_usage = msg["tokens"] || {}
+              tokens = event.dig("part", "tokens") || {}
               add_usage(usage, {
-                "input_tokens" => msg_usage["input"].to_i,
-                "output_tokens" => msg_usage["output"].to_i,
-                "cache_read_input_tokens" => msg_usage["cache_read"].to_i,
-                "cache_creation_input_tokens" => msg_usage["cache_write"].to_i
+                "input_tokens" => tokens["input"].to_i,
+                "output_tokens" => tokens["output"].to_i,
+                "cache_read_input_tokens" => tokens.dig("cache", "read").to_i,
+                "cache_creation_input_tokens" => tokens.dig("cache", "write").to_i
               })
-              cost = msg["cost"].to_f if msg.key?("cost")
+              turn_cost = event.dig("part", "cost")
+              cost = (cost || 0) + turn_cost.to_f if turn_cost
             end
           end
         end
@@ -463,23 +460,19 @@ module Orchestrator
         when "item.completed" then render_codex_item(event["item"] || {})
         when "turn.completed" then "[turn done: #{event.dig('usage', 'input_tokens')} in, #{event.dig('usage', 'output_tokens')} out]"
         when "turn.failed", "error" then "[#{event['type']}: #{event.dig('error', 'message') || event['message']}]"
-        # opencode events
-        when "session.created" then "[opencode session #{event['sessionID']}]"
-        when "session.idle" then "[turn done]"
-        when "session.error"
-          err = event.dig("properties", "error")
-          err ? "[session.error: #{err['name']}: #{err.dig('data', 'message')}]" : "[session.error]"
-        when "message.updated"
-          msg = event.dig("properties", "info")
-          if msg.is_a?(Hash) && msg["role"] == "assistant"
-            parts = Array(msg["parts"]).filter_map do |part|
-              case part["type"]
-              when "text" then part["text"]
-              when "tool" then "* #{part['tool']} (#{part['callID']})"
-              end
-            end
-            parts.join("\n").presence
-          end
+        # opencode --format json events
+        when "step_start" then "[opencode #{event['sessionID']}]"
+        when "text" then event.dig("part", "text")
+        when "tool_use"
+          name = event.dig("part", "tool") || event.dig("part", "toolName")
+          "* #{name}"
+        when "step_finish"
+          tokens = event.dig("part", "tokens") || {}
+          total_cost = event.dig("part", "cost")
+          "[turn done: #{tokens['input']} in, #{tokens['output']} out#{total_cost ? format(', $%.4f', total_cost) : ''}]"
+        when "error"
+          err = event["error"] || {}
+          "[error: #{err.dig('data', 'message') || err['name']}]"
         end
         return [] if text.to_s.empty?
 
