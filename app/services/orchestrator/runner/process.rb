@@ -471,15 +471,15 @@ module Orchestrator
           err ? "[session.error: #{err['name']}: #{err.dig('data', 'message')}]" : "[session.error]"
         when "message.updated"
           msg = event.dig("properties", "info")
-          next [] unless msg.is_a?(Hash) && msg["role"] == "assistant"
-
-          parts = Array(msg["parts"]).filter_map do |part|
-            case part["type"]
-            when "text" then part["text"]
-            when "tool" then "* #{part['tool']} (#{part['callID']})"
+          if msg.is_a?(Hash) && msg["role"] == "assistant"
+            parts = Array(msg["parts"]).filter_map do |part|
+              case part["type"]
+              when "text" then part["text"]
+              when "tool" then "* #{part['tool']} (#{part['callID']})"
+              end
             end
+            parts.join("\n").presence
           end
-          parts.join("\n").presence
         end
         return [] if text.to_s.empty?
 
