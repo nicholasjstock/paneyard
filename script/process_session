@@ -23,7 +23,11 @@
 # claude exits. codex has no streaming input, so each input is one
 # `codex exec --json ... -` process (`exec ... resume <thread> -` after the
 # first), with the input on its stdin; the session ends only when it is
-# stopped, or when its first turn never started a thread.
+# stopped, or when its first turn never started a thread. opencode has no
+# streaming input either: each input is one `opencode run --format json ...
+# "PROMPT"` process, with the prompt as the last positional argument; after
+# the first turn the session id from the stream is kept and passed as
+# `--session <id>` so the conversation continues.
 #
 # This script leads the session's process group, so SIGTERM to the group
 # (Runner::Local#terminate) ends it and the CLI together.
@@ -56,7 +60,11 @@ class ProcessSession
   end
 
   def run
-    status = @launch.fetch("driver") == "codex" ? run_codex : run_claude
+    status = case @launch.fetch("driver")
+    when "codex" then run_codex
+    when "opencode" then run_opencode
+    else run_claude
+    end
     event("type" => "paneyard_exit", "status" => status)
     exit(status.to_i.clamp(0, 255))
   end
@@ -104,6 +112,32 @@ class ProcessSession
       # conversation codex does not have, a bad flag) leaves nothing to go on
       # with: end, so the launch sees it fail.
       return status if first && thread_id.nil?
+
+      first = false
+    end
+    status
+  end
+
+  # opencode run --format json [--session <id>] "PROMPT": one process per
+  # input, the prompt as the last positional argument. After the first turn,
+  # the opencode session id (from a session.created or session.updated event)
+  # is passed as --session so the conversation continues in the same session.
+  def run_opencode
+    session_id = @launch["resume_session_id"]
+    first = true
+    status = 0
+    each_input(alive: -> { true }) do |text|
+      argv = [ *@launch.fetch("argv"), *(session_id ? [ "--session", session_id ] : []), text ]
+      reader, output = IO.pipe
+      pid = spawn_cli(argv, in: File::NULL, out: output)
+      output.close
+      copier = copy_events(reader) { |line| session_id ||= opencode_session_id(line) }
+      status = wait(pid)
+      copier.join
+      event("type" => "paneyard_turn_end", "status" => status)
+      # A first turn that never produced a session id means opencode failed to
+      # start (bad flag, missing CLI): end so the launch sees it fail.
+      return status if first && session_id.nil?
 
       first = false
     end
@@ -174,6 +208,18 @@ class ProcessSession
   def thread_started(line)
     event = JSON.parse(line)
     event["thread_id"] if event["type"] == "thread.started"
+  rescue JSON::ParserError
+    nil
+  end
+
+  # The opencode session id from a session.created, session.updated, or any
+  # event that carries sessionID.
+  def opencode_session_id(line)
+    event = JSON.parse(line)
+    return unless event.is_a?(Hash)
+
+    event["sessionID"].presence ||
+      event.dig("properties", "info", "id").presence
   rescue JSON::ParserError
     nil
   end

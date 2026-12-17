@@ -212,9 +212,9 @@ module Orchestrator
           "run",
           *model_args("--model", model),
           "--auto",
-          *("-s" if resume_session_id), *(resume_session_id if resume_session_id),
+          *(resume_session_id ? [ "--session", resume_session_id ] : []),
           "--dir", root_dir
-        ].compact
+        ]
       end
 
       # The process backend's headless opencode run. opencode's --format json
@@ -226,14 +226,17 @@ module Orchestrator
       # written per-session by write_opencode_mcp_config before the process
       # starts, so each job gets its own capability token.
       #
-      # `--session` resumes a previous opencode session by id.
+      # The prompt is NOT part of this argv: script/process_session appends it
+      # as a positional argument per turn (run_opencode), together with
+      # --session <id> after the first turn. This keeps the base args stable so
+      # a restarted session can build its argv from launch.json without having
+      # to re-read the prompt.
       def headless_opencode_args(model:, resume_session_id: nil)
         [
           "run",
           "--format", "json",
           *model_args("--model", model),
-          "--auto",
-          *[ "--session", resume_session_id ].compact.then { |a| a.empty? ? [] : a }
+          "--auto"
         ]
       end
 
