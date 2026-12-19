@@ -7,25 +7,18 @@ workflows:
     then:
     - test
   build-only:
-    make: build
     then:
     - publish
   conventional:
     description: 'Use for one change straight to a PR: it is validated, published as a PR ready for review, then smoke-checked once merged.'
-    checks:
-    - command: tests
-      level: change
+    then:
+    - test
     - agent: validate
-      level: pr
-      passes:
-        verdict: ready
       on_fail: stop
-    - action: publish
+    - publish
     - agent: smoke
       level: shipped
   light:
-    make: build
-    fix: build
     max_fixes: 2
     then:
     - test
