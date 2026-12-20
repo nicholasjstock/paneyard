@@ -101,6 +101,8 @@ module McpTools
         # Permission questions the CLI asked all the same in a bypassPermissions
         # session, allowed without a report, over all the run's sessions.
         allowed_permissions: run.run_sessions.order(:created_at, :id).flat_map(&:allowed_permissions).presence,
+        # Questions denied for now: notes, not reports (PermissionPromptTool).
+        denied_permissions: run.run_sessions.order(:created_at, :id).flat_map(&:denied_permissions).presence,
         launched_by: run.launched_by,
         # Runs started from this one's branch.
         follow_up_run_ids: run.branch_name.present? ? run.workspace.runs.where(base_branch: run.branch_name).order(:created_at).pluck(:run_id) : [],
