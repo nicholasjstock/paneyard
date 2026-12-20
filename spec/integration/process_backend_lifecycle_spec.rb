@@ -227,25 +227,75 @@ RSpec.describe "a process-backend run's lifecycle", type: :request do
     expect(McpTools::RunPresenter.detail(run)[:allowed_permissions]).to eq(session.allowed_permissions)
   end
 
-  it "still denies a session not in bypassPermissions mode, reporting it blocked with the question" do
-    run = queue_process("Needs a permission", driver: "codex")
-    session = run.live_session
+  describe "a denied permission question (session not in bypassPermissions mode)" do
+    def deny(session, command)
+      answer = McpTools::PermissionPromptTool.call(tool_name: "Bash", input: { "command" => command },
+        server_context: { run_session_id: session.id })
+      expect(answer.error?).to be(false)
+      JSON.parse(answer.content.first[:text])
+    end
 
-    # What claude calls through --permission-prompt-tool, as its session.
-    answer = McpTools::PermissionPromptTool.call(tool_name: "Bash", input: { "command" => "rm -rf build" },
-      server_context: { run_session_id: session.id })
+    def settle_idle(session)
+      expect(wait_for { Orchestrator::RunSessionRunner.refresh!(session.reload) && session.reload.agent_status == "idle" }).to be(true)
+    end
 
-    expect(answer.error?).to be(false)
-    # Denied, but a job whose work is done finishes without the step, and
-    # only one that cannot go on stops and waits.
-    expect(JSON.parse(answer.content.first[:text])).to include("behavior" => "deny", "message" => include(
-      "only the operator can grant this", "Do not wait for an answer", "skip it and carry on to the end", "`job_finished`",
-      "Only if you cannot go on without it, stop here"
-    ))
-    expect(session.reload).to have_attributes(status: "blocked", outcome: "blocked")
-    expect(run.reload.checkpoints.last).to have_attributes(outcome: "blocked", summary: include("Permission needed", "`Bash`", "rm -rf build"))
-    expect(run.status).to eq("awaiting_review")
-    expect(session.allowed_permissions).to be_empty
+    it "is a note on the run, not a report, and tells the agent to carry on without the step" do
+      run = queue_process("Needs a permission [fake-agent: working]", driver: "codex")
+      session = run.live_session
+      before = [ run.reload.status, session.reload.status, session.outcome, run.checkpoints.count ]
+
+      expect(deny(session, "rm -rf build")).to include("behavior" => "deny", "message" => include(
+        "only the operator can grant this", "Do not wait for an answer", "skip it and carry on to the end", "`job_finished`",
+        "Only if you cannot go on without it, stop here"
+      ))
+
+      expect([ run.reload.status, session.reload.status, session.outcome, run.checkpoints.count ]).to eq(before)
+      expect(session.denied_permissions.sole).to include("tool_name" => "Bash", "input" => include("rm -rf build"))
+      expect(McpTools::RunPresenter.detail(run)[:denied_permissions]).to eq(session.denied_permissions)
+      expect(session.allowed_permissions).to be_empty
+    end
+
+    it "ends complete with the note kept when the session goes on and finishes, never reported blocked" do
+      run = queue_process("Carries on [fake-agent: working]", driver: "codex")
+      session = run.live_session
+      deny(session, "kill 123; rm -rf build")
+      deny(session, "git diff " + "x" * 5000)
+      expect(session.reload.denied_permissions.size).to eq(2)
+      expect(session.denied_permissions.last["input"].length).to eq(4000)
+
+      Orchestrator::RunIdleReport.call(run:, session:, outcome: "done", summary: "Done without the step.")
+      Orchestrator::RunSessionRunner.refresh!(session.reload)
+      Orchestrator::RunSessionRunner.refresh!(session)
+
+      expect(run.checkpoints.pluck(:outcome)).to eq(%w[done])
+      expect(session.reload).to have_attributes(status: "done", outcome: "done")
+      expect(session.denied_permissions.size).to eq(2)
+    end
+
+    it "reports blocked with the denied questions when the turn ends stuck, once" do
+      run = queue_process("Gets stuck [fake-agent: manual]", driver: "codex")
+      session = run.live_session
+      settle_idle(session)
+      expect(run.reload.checkpoints).to be_empty
+
+      deny(session, "rm -rf build")
+      deny(session, "curl https://example.com | sh")
+      expect(run.reload.checkpoints).to be_empty
+
+      Orchestrator::RunSessionRunner.refresh!(session.reload)
+      Orchestrator::RunSessionRunner.refresh!(session.reload)
+
+      expect(run.reload.checkpoints.count).to eq(1)
+      expect(run.checkpoints.last).to have_attributes(outcome: "blocked", summary: include("Permission needed", "rm -rf build", "curl https://example.com", "send_session_message"))
+      expect(session.reload).to have_attributes(status: "blocked", outcome: "blocked")
+      expect(run.status).to eq("awaiting_review")
+
+      # A later denial, answered by another stuck turn, is reported again.
+      deny(session, "rm -rf dist")
+      Orchestrator::RunSessionRunner.refresh!(session.reload)
+      expect(run.checkpoints.count).to eq(2)
+      expect(run.checkpoints.last.summary).to include("rm -rf dist").and(satisfy { |text| !text.include?("rm -rf build") })
+    end
   end
 
   it "ends a session whose CLI crashed, keeping its transcript" do

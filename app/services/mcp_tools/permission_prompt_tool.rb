@@ -13,19 +13,23 @@ module McpTools
   # left alone; the question is kept in run_sessions.allowed_permissions,
   # which get_run shows.
   #
-  # Any other session is denied for now. The question becomes a `blocked`
-  # report (Orchestrator::RunIdleReport), so the operator sees it with the
-  # run's other reports and is notified, and the agent is told to finish
-  # without the step if its work can be done without it, and otherwise to
-  # stop, when the operator's answer arrives as its next message
-  # (send_session_message), or they take the session over (`paneyard takeover`).
+  # Any other session is denied for now. The question is a note on the run
+  # (run_sessions.denied_permissions, shown by get_run), not a report: the
+  # session is not idle, so its status, outcome and run are left alone and
+  # nothing is notified. The agent is told to finish without the step if its
+  # work can be done without it, and otherwise to stop. Only if it then stops
+  # without finishing is the run reported `blocked`, with the denied question
+  # (RunSessionRunner.report_denied_stop!); the operator's answer arrives as
+  # its next message (send_session_message), or they take the session over
+  # (`paneyard takeover`).
   #
   # Run-session-only, like report_idle: it acts for the calling session.
   class PermissionPromptTool < MCP::Tool
     tool_name "permission_prompt"
     description "Paneyard's permission prompt for a headless session: called by the CLI itself when a tool needs " \
-      "permission. A session launched with permissions bypassed is allowed; any other is reported blocked with the " \
-      "question and denied for now. Not for calling directly."
+      "permission. A session launched with permissions bypassed is allowed; any other is denied for now, the " \
+      "question kept as a note on the run (reported blocked only if the session then stops without finishing). " \
+      "Not for calling directly."
     input_schema(
       properties: {
         tool_name: { type: "string" },
@@ -56,12 +60,7 @@ module McpTools
         return answer("behavior" => "allow", "updatedInput" => input || {})
       end
 
-      summary = "**Permission needed:** the agent wants to use `#{tool_name}`, which needs your approval.\n\n" \
-        "```json\n#{shown_input}\n```\n\n" \
-        "Paneyard denied it for now, and told the agent to finish without it if it can. Answer with send_session_message or from `paneyard attach " \
-        "#{session.run.run_id}` (allow it, or say what to do instead), or take the session over with `paneyard takeover " \
-        "#{session.run.run_id}`."
-      Orchestrator::RunIdleReport.call(run: session.run, session:, outcome: "blocked", summary:)
+      session.record_denied_permission!(tool_name:, input: shown_input)
       answer("behavior" => "deny", "message" => DENIAL)
     rescue ArgumentError => error
       ToolResponse.error(error.message)
