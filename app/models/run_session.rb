@@ -67,6 +67,17 @@ class RunSession < ApplicationRecord
     Rails.logger.info("[PermissionPrompt] run #{run.run_id}: allowed #{tool_name} #{input.squish.truncate(500)}")
   end
 
+  # A permission question answered "deny" (McpTools::PermissionPromptTool): a
+  # note for the operator, not a report. It changes nothing about the session
+  # or its run; the session is reported blocked only if it then stops without
+  # finishing (RunSessionRunner.report_denied_stop!).
+  def record_denied_permission!(tool_name:, input:)
+    with_lock do
+      update!(denied_permissions: denied_permissions + [ { "at" => Time.current.iso8601(6), "tool_name" => tool_name, "input" => input } ])
+    end
+    Rails.logger.info("[PermissionPrompt] run #{run.run_id}: denied #{tool_name} #{input.squish.truncate(500)}")
+  end
+
   def live?
     ended_at.nil?
   end

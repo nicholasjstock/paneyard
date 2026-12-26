@@ -342,12 +342,35 @@ module Orchestrator
       attributes[:usage] = agent["usage"] if agent["usage"].present?
       session.update!(**attributes)
       notify_blocked(session) if session.headless? && agent["agent_status"] == "blocked" && previous_status != "blocked"
+      report_denied_stop!(session) if session.run.process_backend? && agent["agent_status"] == "idle"
 
       # The pane is alive but the process behind it is gone: the operator
       # quit the CLI, or it crashed. Either way the run is over and its slot
       # must be released -- no further report can arrive.
       mark_process_lost!(session) unless process_alive?(session)
       session
+    end
+
+    # A denied permission question is only a note (PermissionPromptTool). The
+    # run is reported blocked when the session then stops without finishing:
+    # its turn is over (idle) and nothing was reported since the newest denial.
+    # The report carries the denied questions since the last report, so the
+    # operator sees what to answer; their answer (send_session_message, attach,
+    # takeover) arrives as before. A session that went on and reported done or
+    # failed has a later checkpoint and is left alone.
+    def report_denied_stop!(session)
+      denied = session.denied_permissions
+      return if denied.empty?
+
+      last_report = session.run.checkpoints.where(run_session: session).maximum(:created_at)
+      pending = denied.select { |entry| last_report.nil? || Time.zone.parse(entry["at"]) > last_report }
+      return if pending.empty?
+
+      questions = pending.map { |entry| "`#{entry['tool_name']}`\n\n```json\n#{entry['input']}\n```" }.join("\n\n")
+      summary = "**Permission needed:** the agent stopped without finishing after #{pending.size == 1 ? 'this request was' : 'these requests were'} denied for now:\n\n#{questions}\n\n" \
+        "Answer with send_session_message or from `paneyard attach #{session.run.run_id}` (allow it, or say what to do instead), " \
+        "or take the session over with `paneyard takeover #{session.run.run_id}`."
+      RunIdleReport.call(run: session.run, session:, outcome: "blocked", summary:)
     end
 
     # The caller's timeoutMinutes (JobConfig; headless runs get a default):

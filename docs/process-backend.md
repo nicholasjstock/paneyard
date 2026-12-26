@@ -214,10 +214,16 @@ full-access flags the herdr backend uses (`bypassPermissions`,
   operator's settings arrive the same way and are allowed too (`deny` rules
   never ask). Which sessions are in that mode is decided from the session's
   driver (`RunSession#bypass_permissions?`), never from anything the agent
-  says. A session not in that mode is denied: a `blocked` report with the tool
-  and input, and `{"behavior": "deny"}` with a message to carry on without the
-  step if the task allows, and otherwise stop and wait for the operator's
-  answer (`send_session_message`, or a take-over). Paneyard launches no claude
+  says. A session not in that mode is denied for now:
+  `{"behavior": "deny"}` with a message to carry on without the step if the
+  task allows, and otherwise stop. The question is a note on the run
+  (`run_sessions.denied_permissions`, `get_run`'s `deniedPermissions`), not a
+  report: status, outcome and the run are untouched and nobody is notified.
+  Only when the session's turn then ends with nothing reported since the
+  denial does `RunSessionRunner.refresh!` report it `blocked`, carrying the
+  denied questions, and the operator answers (`send_session_message`,
+  `paneyard attach`, or a take-over). A session that carries on and reports
+  `done` ends as if never denied, the note still readable. Paneyard launches no claude
   session like that today.
 - **codex**: `codex exec` has no permission-prompt hook and never asks for
   approval; with `-s danger-full-access` there is nothing it would ask about.

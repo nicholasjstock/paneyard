@@ -3,7 +3,7 @@ module PaneyardPlugin
   # stopping it, all through Paneyard's API (get_run's transcriptFrom, so a
   # job on a remote runner works the same). It prints the job's transcript
   # as it grows, its status when it changes (working, idle, finished) and
-  # each new report (report_idle, a denied permission_prompt's blocked report)
+  # each new report (report_idle, or the blocked report of a stop after a denial) and denied permission note
   # as it arrives. A line typed goes to the job with send_session_message;
   # one sent while the agent is mid-turn waits in its inbox, and the view
   # says so, and again when the agent picks it up. `/takeover` hands over to
@@ -81,6 +81,7 @@ module PaneyardPlugin
         @position = transcript["next"]
       end
       show_reports(Array(run["checkpoints"]))
+      show_denials(Array(run["deniedPermissions"]))
       show_status(status_of(run, transcript))
       @status.start_with?("finished", "taken over") ? :over : nil
     rescue Client::Error => error
@@ -118,6 +119,15 @@ module PaneyardPlugin
         end
       end
       @reports = checkpoints.size
+    end
+
+    # A denied permission question is a note, not a report; each one that
+    # arrives while attached is shown (earlier ones are in get_run).
+    def show_denials(denied)
+      denied.drop(@denials || denied.size).each do |entry|
+        say dim("(denied for now: #{entry['toolName']} #{entry['input'].to_s.squish.truncate(200)})")
+      end
+      @denials = denied.size
     end
 
     def show_line(line)
