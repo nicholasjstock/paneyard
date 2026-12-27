@@ -432,3 +432,13 @@ for those. (`script/smoke_cleanup --paid` has since shown a denied
 `permission_prompt` steering claude: with the old denial it ended its turn
 and waited; with the next one it skipped the step and finished. Both
 predate bypass sessions being allowed.)
+
+## Extra MCP servers for a job's agent
+
+`PANEYARD_EXTRA_MCP_SERVERS` (an environment variable of the Paneyard process, or of a runner's) names a JSON file:
+
+```json
+{"mcpServers": {"operator": {"command": "gembani", "args": ["operator-mcp"], "env": {"K": "v"}, "timeout": 600000}}}
+```
+
+Each server is added to claude's per-job `mcp.json` beside `paneyard` (`--strict-mcp-config` stays) and to codex as `-c mcp_servers.<name>.command`, `.args`, `.env`, `.tool_timeout_sec` (from `timeout`, milliseconds) and `.env_vars`. Both get the job's `PANEYARD_SCRATCH` in the server's environment. `paneyard` is always Paneyard's own: a server of that name in the file is ignored and a log line says so. A file that is missing, is not JSON or has the wrong shape (and any one malformed server) is ignored with one plain log line (`[ExtraMcpServers]`); the job starts with only `paneyard`. It is read when each job starts. (`Runner::ExtraMcpServers`, `Runner::SessionArgs`.)

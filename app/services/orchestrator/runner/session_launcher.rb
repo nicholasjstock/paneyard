@@ -108,7 +108,8 @@ module Orchestrator
         case spec.fetch(:driver)
         when "claude"
           SessionArgs.write_claude_mcp_config(mcp_config_path, spec[:capability_token], mcp_url: spec.fetch(:mcp_url),
-            mcp_endpoint: spec.fetch(:mcp_endpoint, "run"))
+            mcp_endpoint: spec.fetch(:mcp_endpoint, "run"),
+            scratch: (Scratch.create!(runtime_root, spec.fetch(:run_id)) if spec.fetch(:mcp_endpoint, "run") == "run"))
         when "opencode"
           # opencode's MCP config travels via XDG_CONFIG_HOME; for herdr
           # interactive sessions the pane has no env from Paneyard and uses

@@ -118,7 +118,7 @@ module Orchestrator
       # A lobby's codex (mcp_endpoint "admin") gets /mcp/admin and no
       # http_headers override at all: that endpoint takes no credentials.
       def codex_args(root_dir:, mcp_url:, capability_token:, model:, resume_session_id: nil, mcp_endpoint: "run", env: {})
-        config_args = codex_config_args(mcp_url:, capability_token:, mcp_endpoint:) + codex_env_args(env)
+        config_args = codex_config_args(mcp_url:, capability_token:, mcp_endpoint:, scratch: env[ExtraMcpServers::SCRATCH_ENV]) + codex_env_args(env)
         sandbox_args = [ "-s", "danger-full-access" ]
 
         if resume_session_id
@@ -143,13 +143,31 @@ module Orchestrator
         [ "-c", "shell_environment_policy.set={#{env.map { |key, value| "#{key}=#{value.to_json}" }.join(',')}}" ]
       end
 
-      def codex_config_args(mcp_url:, capability_token:, mcp_endpoint: "run")
+      def codex_config_args(mcp_url:, capability_token:, mcp_endpoint: "run", scratch: nil)
         [
           %(mcp_servers.paneyard.url=#{"#{mcp_url}/#{mcp_endpoint}".to_json}),
           *(mcp_endpoint == "run" ? [ %(mcp_servers.paneyard.http_headers={Authorization=#{"Bearer #{capability_token}".to_json}}) ] : []),
           %(mcp_servers.paneyard.default_tools_approval_mode="approve"),
-          "check_for_update_on_startup=false"
+          "check_for_update_on_startup=false",
+          *codex_extra_server_overrides(scratch)
         ].flat_map { |override| [ "-c", override ] }
+      end
+
+      # PANEYARD_EXTRA_MCP_SERVERS' servers as codex -c overrides. PANEYARD_SCRATCH
+      # is forwarded from codex's own environment (env_vars) and, when the
+      # job's folder is known, also set outright.
+      def codex_extra_server_overrides(scratch)
+        ExtraMcpServers.load.flat_map do |name, server|
+          prefix = "mcp_servers.#{name}"
+          env = (server["env"] || {}).merge(scratch ? { ExtraMcpServers::SCRATCH_ENV => scratch } : {})
+          [
+            %(#{prefix}.command=#{server["command"].to_json}),
+            *(server["args"] ? [ %(#{prefix}.args=#{server["args"].to_json}) ] : []),
+            *(env.empty? ? [] : [ %(#{prefix}.env={#{env.map { |key, value| "#{key.to_json}=#{value.to_json}" }.join(',')}}) ]),
+            %(#{prefix}.env_vars=[#{ExtraMcpServers::SCRATCH_ENV.to_json}]),
+            *(server["timeout"] ? [ %(#{prefix}.tool_timeout_sec=#{server["timeout"] / 1000.0}) ] : [])
+          ]
+        end
       end
 
       # The process backend's headless claude (Runner::Process): the same
@@ -190,10 +208,17 @@ module Orchestrator
 
       # A lobby's config (mcp_endpoint "admin") points at /mcp/admin with no
       # headers, since that endpoint takes no credentials.
-      def write_claude_mcp_config(path, capability_token, mcp_url:, mcp_endpoint: "run")
+      #
+      # PANEYARD_EXTRA_MCP_SERVERS' servers (ExtraMcpServers) go in beside
+      # paneyard, each with the job's PANEYARD_SCRATCH in its environment
+      # (`scratch`, when it has a folder).
+      def write_claude_mcp_config(path, capability_token, mcp_url:, mcp_endpoint: "run", scratch: nil)
         server = { "type" => "http", "url" => "#{mcp_url}/#{mcp_endpoint}" }
         server["headers"] = { "Authorization" => "Bearer #{capability_token}" } if mcp_endpoint == "run"
-        config = { "mcpServers" => { "paneyard" => server } }
+        extra = ExtraMcpServers.load.transform_values do |entry|
+          scratch ? entry.merge("env" => (entry["env"] || {}).merge(ExtraMcpServers::SCRATCH_ENV => scratch)) : entry
+        end
+        config = { "mcpServers" => extra.merge("paneyard" => server) }
         File.write(path, "#{JSON.pretty_generate(config)}\n")
         File.chmod(0o600, path)
         path

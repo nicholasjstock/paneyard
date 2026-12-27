@@ -142,7 +142,8 @@ module Orchestrator
         mcp_config_path = File.join(runtime_dir, "mcp.json")
         case spec.fetch(:driver)
         when "claude"
-          SessionArgs.write_claude_mcp_config(mcp_config_path, spec[:capability_token], mcp_url: spec.fetch(:mcp_url))
+          SessionArgs.write_claude_mcp_config(mcp_config_path, spec[:capability_token], mcp_url: spec.fetch(:mcp_url),
+            scratch: Scratch.create!(runtime_root, spec.fetch(:run_id)))
         when "opencode"
           # opencode reads its MCP config from XDG_CONFIG_HOME; write it to a
           # per-session directory named after the session id so concurrent jobs
