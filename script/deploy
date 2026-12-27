@@ -1,0 +1,104 @@
+#!/bin/sh
+# Installs the merged Paneyard as the herdr plugin, here and on the MacBook (factory.yml's `deploy` command, run by
+# the pr_merged workflow). It runs in a scratch clone of the merged commit with $FACTORY_OUT and needs nothing
+# from that clone: it reads main from GitHub, which is also what `herdr plugin install --ref main` installs.
+#
+# Safe to run again for the same commit: installing and restarting twice leaves the same installation.
+# Settings for tests (stubbed herdr, ssh, gh, curl and lsof on PATH): PANEYARD_DEPLOY_SLEEP (seconds between
+# tries), PANEYARD_DEPLOY_JOB_TRIES, PANEYARD_DEPLOY_RELEASE_TRIES, PANEYARD_DEPLOY_STATE_URL,
+# PANEYARD_DEPLOY_PLUGINS_DIR.
+set -u
+
+BASE=main
+REPO=nicholasjstock/paneyard
+SLEEP=${PANEYARD_DEPLOY_SLEEP:-60}
+JOB_TRIES=${PANEYARD_DEPLOY_JOB_TRIES:-180}          # a minute apart: three hours of waiting for a running job
+RELEASE_TRIES=${PANEYARD_DEPLOY_RELEASE_TRIES:-60}   # the runtime workflow takes up to an hour
+STATE_URL=${PANEYARD_DEPLOY_STATE_URL:-${XDG_STATE_HOME:-$HOME/.local/state}/herdr/plugins/paneyard/url}
+PLUGINS=${PANEYARD_DEPLOY_PLUGINS_DIR:-$HOME/.config/herdr/plugins/github-installations}
+
+say() { printf 'deploy: %s\n' "$*"; }
+die() { say "$*"; exit 1; }
+
+# Ids of the jobs running on this machine's Paneyard (its admin MCP endpoint); none when it is not up.
+running_jobs() {
+  [ -s "$STATE_URL" ] || return 0
+  url=$(cat "$STATE_URL")
+  call() {
+    curl -fsS -m 20 -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+      -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" "$url/mcp/admin" |
+      sed 's/^data: //' | jq -r '.result.content[0].text'
+  }
+  names=$(call list_workspaces '{}' | jq -r '.workspaces[].name') || { say "Paneyard at $url did not answer: nothing to wait for" >&2; return 0; }
+  for name in $names; do
+    call list_runs "$(jq -nc --arg w "$name" '{workspace: $w, limit: 100}')" |
+      jq -r '.runs[] | select(.status == "running") | .runId'
+  done
+}
+
+command -v jq >/dev/null 2>&1 || die "jq is needed"
+
+n=0
+while :; do
+  busy=$(running_jobs | tr '\n' ' ')
+  [ -z "${busy% }" ] && break
+  n=$((n + 1))
+  [ "$n" -lt "$JOB_TRIES" ] || die "gave up: jobs are still running on this machine's Paneyard after $JOB_TRIES checks ($busy). Run the deploy again once they have ended."
+  say "waiting for running jobs to end: $busy"
+  sleep "$SLEEP"
+done
+
+# The runtime this code installs with: tagged by a digest of four files at main, read from GitHub.
+files=$(mktemp -d "${TMPDIR:-/tmp}/paneyard-deploy.XXXXXX") || die "no scratch directory"
+trap 'rm -rf "$files"' EXIT
+i=0
+for f in .ruby-version Gemfile Gemfile.lock script/build_plugin_runtime; do
+  i=$((i + 1))
+  gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/$f?ref=$BASE" > "$files/$i" || die "could not read $f at $BASE from GitHub"
+done
+digest=$(cat "$files/1" "$files/2" "$files/3" "$files/4" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)
+tag=runtime-$digest
+say "waiting for the release $tag"
+n=0
+until gh release view "$tag" -R "$REPO" >/dev/null 2>&1; do
+  n=$((n + 1))
+  [ "$n" -lt "$RELEASE_TRIES" ] || die "gave up: the release $tag is not published after $RELEASE_TRIES tries"
+  sleep "$SLEEP"
+done
+
+# Keeps the two newest installations of the plugin and any a process is using. Never fails.
+prune() {
+  for plugin in "$PLUGINS"/paneyard-*; do
+    [ -d "$plugin" ] || continue
+    keep=0
+    for dir in $(ls -dt "$plugin"/* 2>/dev/null); do
+      keep=$((keep + 1))
+      [ "$keep" -le 2 ] && continue
+      if [ -n "$(lsof -t +D "$dir" 2>/dev/null | head -n 1)" ]; then say "keeping $dir: in use"; continue; fi
+      rm -rf "$dir" && say "pruned $dir" || say "could not prune $dir"
+    done
+  done
+  return 0
+}
+
+say "installing $REPO@$BASE here"
+herdr plugin install "$REPO" --ref "$BASE" --yes && herdr plugin action invoke restart --plugin paneyard
+rc=$?
+(prune) || say "pruning failed (ignored)"
+[ "$rc" -eq 0 ] || die "installing here failed (exit $rc)"
+
+# The same on the MacBook (ssh host `macbook`, by key; a login shell there for herdr's PATH).
+ssh -o BatchMode=yes -o ConnectTimeout=20 macbook true || die "the MacBook is not reachable: Paneyard there is not updated"
+say "installing $REPO@$BASE on the MacBook"
+ssh -o BatchMode=yes -o ConnectTimeout=20 macbook 'zsh -lic "sh -s"' <<REMOTE
+say() { printf 'deploy: %s\n' "\$*"; }
+PLUGINS="\$HOME/.config/herdr/plugins/github-installations"
+$(sed -n '/^prune() {/,/^}/p' "$0")
+herdr plugin install $REPO --ref $BASE --yes && herdr plugin action invoke restart --plugin paneyard
+rc=\$?
+(prune) || say "pruning failed (ignored)"
+exit \$rc
+REMOTE
+rc=$?
+[ "$rc" -eq 0 ] || die "installing on the MacBook failed (exit $rc)"
+say "deployed"
