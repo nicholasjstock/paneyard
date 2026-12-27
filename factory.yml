@@ -26,5 +26,5 @@ workflows:
     - publish
   deploy:
     description: "Installs the merged Paneyard as the herdr plugin, here and on the MacBook."
-    on: [ { event: pr_merged } ]
+    "on": [ { event: pr_merged } ]
     then: [ { command: deploy, level: shipped } ]
