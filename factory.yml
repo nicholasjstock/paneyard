@@ -10,15 +10,6 @@ workflows:
   build-only:
     then:
     - publish
-  conventional:
-    description: 'Use for one change straight to a PR: it is validated, published as a PR ready for review, then smoke-checked once merged.'
-    then:
-    - test
-    - agent: validate
-      on_fail: stop
-    - publish
-    - agent: smoke
-      level: shipped
   light:
     max_fixes: 2
     then:
