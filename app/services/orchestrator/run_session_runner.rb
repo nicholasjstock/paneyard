@@ -195,7 +195,10 @@ module Orchestrator
         # Likewise the process backend (Runner::Process), only when chosen.
         **(run.process_backend? ? { backend: run.backend } : {}),
         # And a job with brief files: their folder, for PANEYARD_BRIEF_DIR.
-        **(brief_dir ? { brief_dir: } : {})
+        **(brief_dir ? { brief_dir: } : {}),
+        # What extra MCP servers it gets, and the key they are told (Runner::ExtraMcpServers).
+        **(run.extra_mcp_server_names ? { extra_mcp_servers: run.extra_mcp_server_names } : {}),
+        **(run.client_key.present? ? { client_key: run.client_key } : {})
       }
     end
 

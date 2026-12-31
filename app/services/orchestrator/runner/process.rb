@@ -143,7 +143,8 @@ module Orchestrator
         case spec.fetch(:driver)
         when "claude"
           SessionArgs.write_claude_mcp_config(mcp_config_path, spec[:capability_token], mcp_url: spec.fetch(:mcp_url),
-            scratch: Scratch.create!(runtime_root, spec.fetch(:run_id)))
+            scratch: Scratch.create!(runtime_root, spec.fetch(:run_id)),
+            client_key: spec[:client_key], extra_mcp_servers: spec[:extra_mcp_servers])
         when "opencode"
           # opencode reads its MCP config from XDG_CONFIG_HOME; write it to a
           # per-session directory named after the session id so concurrent jobs
@@ -224,7 +225,8 @@ module Orchestrator
         record = {
           "driver" => driver, "cwd" => spec.fetch(:cwd), "model" => spec.fetch(:model), "mcp_url" => spec.fetch(:mcp_url),
           "mcp_config_path" => mcp_config_path, "capability_token" => spec[:capability_token],
-          "resume_session_id" => spec[:resume_session_id], "prompt_path" => (prompt_path if spec[:prompt])
+          "resume_session_id" => spec[:resume_session_id], "prompt_path" => (prompt_path if spec[:prompt]),
+          "extra_mcp_servers" => spec[:extra_mcp_servers], "client_key" => spec[:client_key]
         }
         case driver
         when "claude"
@@ -233,7 +235,8 @@ module Orchestrator
           ) ])
         when "codex"
           record.merge("exec_argv" => [ *agent_prefix_for("codex"), *SessionArgs.headless_codex_args(
-            mcp_url: spec.fetch(:mcp_url), capability_token: spec[:capability_token], model: spec.fetch(:model)
+            mcp_url: spec.fetch(:mcp_url), capability_token: spec[:capability_token], model: spec.fetch(:model),
+            extra_mcp_servers: spec[:extra_mcp_servers], client_key: spec[:client_key]
           ) ])
         when "opencode"
           # `argv` is passed to script/process_session as the agent command.
@@ -370,7 +373,7 @@ module Orchestrator
         command, args = SessionArgs.build(
           driver: launch.fetch("driver"), root_dir: launch.fetch("cwd"), mcp_config_path: launch["mcp_config_path"],
           capability_token: launch["capability_token"], mcp_url: launch.fetch("mcp_url"), model: launch["model"],
-          resume_session_id: cli_session_id
+          resume_session_id: cli_session_id, extra_mcp_servers: launch["extra_mcp_servers"], client_key: launch["client_key"]
         )
         { "cwd" => launch.fetch("cwd"), "command" => command, "args" => args, "cli_session_id" => cli_session_id }
       end

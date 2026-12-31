@@ -80,6 +80,8 @@ module McpTools
         successors: { type: "integer", description: "local_handoff: how many follow-up jobs the session may queue in a chain through job_finished (default 0)." },
         timeoutMinutes: { type: "integer", description: "End the session as failed if it still holds its slot this long after starting (headless default 240)." },
         backend: { type: "string", enum: Orchestrator::SessionBackend::BACKENDS, description: "herdr: an interactive agent in a herdr pane. process: a headless CLI process (claude -p / codex exec) with no herdr; get_run shows its transcript tail and cost, `paneyard attach` watches it live and sends it messages, and `paneyard takeover` takes it over. Default: the workspace's default, else the instance's, else herdr where the runner's herdr answers and process where it does not." },
+        sessionTools: { type: "string", enum: Orchestrator::JobConfig::SESSION_TOOLS, description: "Operator-only. all (default): the job's session has every Paneyard tool. report: only report_idle, job_finished and the permission prompt; queue_run, list_runs, get_run, list_workspaces and send_session_message are not offered to it and are refused if called. A local handoff's successor inherits it." },
+        extraMcpServers: { type: "array", items: { type: "string" }, description: "Operator-only. Which of the instance's extra MCP servers (PANEYARD_EXTRA_MCP_SERVERS) the job's session gets, by name; [] none. Default: all of them. Inherited by a local handoff's successor." },
         clientKey: { type: "string", description: "Your own name for this job (at most 200 characters), unique in the workspace. Asking again with the same one queues nothing: it answers with the run already queued, and duplicate: true, whatever else the second call says." },
         herdrSession: { type: "string", description: "headless only: a named herdr session shared with other headless jobs (lowercase letters, digits and hyphens; not \"default\", not starting \"pyd-\"), each job a workspace of its own in it. Started if need be and never stopped by Paneyard. Default: a session of the job's own." }
       },
@@ -87,14 +89,14 @@ module McpTools
     )
 
     def self.call(server_context:, task: nil, workspace: nil, baseBranch: nil, driver: nil, model: nil, after: nil, runner: nil,
-                  instructions: nil, finishPolicy: nil, mode: nil, artifacts: nil, successors: nil, timeoutMinutes: nil, herdrSession: nil, backend: nil, clientKey: nil,
+                  instructions: nil, finishPolicy: nil, mode: nil, artifacts: nil, successors: nil, timeoutMinutes: nil, herdrSession: nil, backend: nil, clientKey: nil, sessionTools: nil, extraMcpServers: nil,
                   kind: nil, command: nil, env: nil, port: nil, longLived: nil, ref: nil, files: nil)
       unless kind.blank? || kind == "agent"
         raise ArgumentError, "kind must be agent or command" unless kind == Orchestrator::CommandSession::KIND
 
         return queue_command(server_context:, task:, workspace:, baseBranch:, after:, runner:, clientKey:, timeoutMinutes:,
           command:, env:, port:, longLived:, ref:,
-          agent_only: { driver:, model:, instructions:, finishPolicy:, mode:, artifacts:, successors:, herdrSession:, backend:, files: })
+          agent_only: { driver:, model:, instructions:, finishPolicy:, mode:, artifacts:, successors:, herdrSession:, backend:, files:, sessionTools:, extraMcpServers: })
       end
       if [ command, env, port, longLived, ref ].any? { |value| !value.nil? }
         raise ArgumentError, "command, env, port, longLived and ref are for kind command"
@@ -114,7 +116,7 @@ module McpTools
       chosen_backend = Orchestrator::SessionBackend.resolve(herdr_only?(mode, herdrSession) ? backend.presence || "herdr" : backend, workspace: target, runner: machine)
       configuration = Orchestrator::JobConfig.build!(
         instructions:, finish_policy: finishPolicy, mode:, artifacts:, successors:, timeout_minutes: timeoutMinutes,
-        herdr_session: herdrSession, backend: chosen_backend,
+        herdr_session: herdrSession, backend: chosen_backend, session_tools: sessionTools, extra_mcp_servers: extraMcpServers,
         from_run: WorkspaceResolution.caller_run(server_context).present?
       )
       if chosen_backend == "herdr"

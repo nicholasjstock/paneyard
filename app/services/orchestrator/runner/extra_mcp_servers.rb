@@ -9,6 +9,9 @@ module Orchestrator
     module ExtraMcpServers
       ENV_NAME = "PANEYARD_EXTRA_MCP_SERVERS".freeze
       SCRATCH_ENV = "PANEYARD_SCRATCH".freeze
+      # The job's clientKey (queue_run), when it has one: a server started for
+      # a job knows which job it serves.
+      CLIENT_KEY_ENV = "PANEYARD_CLIENT_KEY".freeze
 
       module_function
 
@@ -36,6 +39,16 @@ module Orchestrator
         warn_and_empty(path, "there is no such file")
       rescue SystemCallError, JSON::ParserError => error
         warn_and_empty(path, "it cannot be read as JSON (#{error.message.lines.first.to_s.strip})")
+      end
+
+      # The servers one job gets: `names` (queue_run's extraMcpServers; nil
+      # all), each with the job's PANEYARD_SCRATCH and PANEYARD_CLIENT_KEY in
+      # its environment when it has them.
+      def for_job(names: nil, scratch: nil, client_key: nil)
+        job_env = { SCRATCH_ENV => scratch, CLIENT_KEY_ENV => client_key.presence }.compact
+        load.select { |name, _| names.nil? || names.include?(name) }.transform_values do |entry|
+          job_env.empty? ? entry : entry.merge("env" => (entry["env"] || {}).merge(job_env))
+        end
       end
 
       def problem_with(server)

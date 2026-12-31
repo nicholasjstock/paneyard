@@ -182,6 +182,18 @@ class Run < ApplicationRecord
     backend == "process"
   end
 
+  # queue_run's sessionTools "report": the session's /mcp/run has only
+  # report_idle, job_finished and the permission prompt (JobConfig).
+  def report_only_tools?
+    job_config["session_tools"] == "report"
+  end
+
+  # queue_run's extraMcpServers: the names of the instance's extra MCP servers
+  # (Runner::ExtraMcpServers) this job gets, or nil for all of them.
+  def extra_mcp_server_names
+    job_config["extra_mcp_servers"]
+  end
+
   # Past this long, RunSessionRunner.refresh! ends the session as failed.
   def timeout_minutes
     job_config["timeout_minutes"].presence&.to_i

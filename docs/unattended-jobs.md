@@ -16,6 +16,8 @@ Everything here is opt-in, per run, and only through `/mcp/admin`. Without it a 
 | `timeoutMinutes` | 1–10080 | Ends the session as failed if it still holds its slot this long after starting. Headless jobs default to 240. |
 | `files` | `{ "name": "text" }` | Long material the job is given as files: see **Brief files** below. Not opt-in authority: any caller may give them. |
 | `clientKey` | text, up to 200 characters | Your own name for the job, unique in the workspace. A second `queue_run` with the same one queues nothing and answers with the run the first made, plus `duplicate: true`: a call whose answer was lost can simply be sent again. Not opt-in authority: any caller may give one. |
+| `sessionTools` | `all` (default), `report` | Operator-only. `report`: the job's `/mcp/run` has only `report_idle`, `job_finished` and the permission prompt. `queue_run`, `list_runs`, `get_run`, `list_workspaces` and `send_session_message` are not in its `tools/list` and a `tools/call` of one is refused, decided on the server by the session's own run. Its server instructions and prompt name only the tools it has. `get_run` shows it in `jobConfig`; a local handoff's successor inherits it. A job queued without it has every tool, as the herdr plugin and other clients expect. |
+| `extraMcpServers` | a list of names, `[]` for none | Operator-only. Which of the instance's extra MCP servers (`PANEYARD_EXTRA_MCP_SERVERS`, [process-backend.md](./process-backend.md#extra-mcp-servers-for-a-job-s-agent)) the job gets. Default: all of them. A name the file does not have gives nothing. Shown in `jobConfig`; inherited by a successor. Each server it gets has the job's `clientKey`, when it has one, in `PANEYARD_CLIENT_KEY`, beside `PANEYARD_SCRATCH`. |
 | `herdrSession` | a name: `[a-z][a-z0-9-]{0,39}`, not `default`, not starting `pyd-` | `headless` only. Runs the job in that named herdr session, shared with other headless jobs, instead of one of its own. See [Sharing one herdr session](#sharing-one-herdr-session). |
 
 ```json
@@ -26,7 +28,7 @@ Everything here is opt-in, per run, and only through `/mcp/admin`. Without it a 
   "artifacts": ["results/*.json"], "successors": 1, "driver": "codex" } }
 ```
 
-A run session calling `queue_run` over `/mcp/run` cannot set `mode` or `finishPolicy`, and so cannot set `artifacts` or `successors` either, which need `local_handoff`. Granting unattended authority is the operator's decision. A session passes that authority on only through `job_finished`'s `successor`, within its own workspace and budget.
+A run session calling `queue_run` over `/mcp/run` cannot set `mode` or `finishPolicy`, and so cannot set `artifacts` or `successors` either, which need `local_handoff`. Nor can it set `sessionTools` or `extraMcpServers`: a session can never widen or narrow its own or another job's tools. Granting unattended authority is the operator's decision. A session passes that authority on only through `job_finished`'s `successor`, within its own workspace and budget.
 
 The effective configuration is stored on the run (`runs.execution_mode`, `runs.finish_policy`, `runs.job_config`). `get_run` shows it as `mode`, `finishPolicy` and `jobConfig`, and every prompt of the run is built from it: the first launch, a reopen, a resumed conversation. `get_run`'s `promptPath` is the prompt file the latest session was given, on its runner.
 

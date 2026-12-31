@@ -37,4 +37,6 @@ The job's agent knows only what the task says. Include:
 
 ## Check, don't guess
 
+A job you queue from inside a run has the ordinary tools; you cannot give it a smaller set or choose its extra MCP servers (`sessionTools`, `extraMcpServers` are the operator's, over `/mcp/admin`). A job queued with `sessionTools: "report"` has no queue_run, list_runs, get_run, list_workspaces or send_session_message in its own session.
+
 Use `list_runs` (what's queued or running now) and `get_run` (one job's state, why it is waiting, and its reports) to answer questions about progress. A job's reports are in `get_run`'s checkpoints, not in its terminal. Tell the user the runId of each job you queue.

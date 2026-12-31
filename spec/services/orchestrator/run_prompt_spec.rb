@@ -104,6 +104,14 @@ RSpec.describe Orchestrator::RunPrompt, "with a caller's job configuration" do
       branch_name: "paneyard/configured-a1b2", **Orchestrator::JobConfig.build!(**config))
   end
 
+  it "names only the tools a report-only session has" do
+    prompt = described_class.compose(run: run_with(session_tools: "report"), session_driver: "claude")
+
+    expect(prompt).to include("report_idle", "job_finished")
+    expect(prompt).not_to match(/queue_run|list_runs|get_run|list_workspaces|send_session_message/)
+    expect(described_class.compose(run: run_with, session_driver: "claude")).to include("`get_run`")
+  end
+
   it "adds the caller's instructions as their own section after Paneyard's rules and before the task" do
     prompt = described_class.compose(run: run_with(instructions: "Use the Lab notebook."), session_driver: "codex")
 

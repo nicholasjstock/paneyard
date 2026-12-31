@@ -188,7 +188,7 @@ module Orchestrator
         acknowledges, then closes your session/workspace and safely removes the disposable worktree. It does not
         commit, push, merge or create PRs. Ordinary completion or awaiting review uses `report_idle` and stays open.
         You may retry `job_finished` while your capability is live; after closure it returns HTTP 401. The operator
-        can inspect `get_run` for finalization status/errors; accepted shutdown and cleanup survive restarts.
+        can inspect #{run&.report_only_tools? ? "the run" : "`get_run`"} for finalization status/errors; accepted shutdown and cleanup survive restarts.
       SECTION
       # Only Claude Code defers MCP tools behind ToolSearch; codex has no such
       # tool and names MCP tools differently.

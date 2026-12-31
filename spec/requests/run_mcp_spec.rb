@@ -129,6 +129,67 @@ RSpec.describe "the run MCP endpoint", type: :request do
     )
   end
 
+  # sessionTools: the capability's own run decides, on the server.
+  describe "a job's session tools" do
+    let(:headers) { { "CONTENT_TYPE" => "application/json", "HTTP_ACCEPT" => "application/json, text/event-stream" } }
+    let(:report_tools) { %w[report_idle job_finished permission_prompt] }
+
+    def call_rpc(token, body)
+      env = headers.merge("HTTP_HOST" => "127.0.0.1:3000", "HTTP_AUTHORIZATION" => "Bearer #{token}",
+        input: JSON.generate({ jsonrpc: "2.0", id: 1 }.merge(body)))
+      JSON.parse(Rack::MockRequest.new(Orchestrator::RunMcpEndpoint.new).post("/", env).body)
+    end
+
+    def token_for(**attributes)
+      token, digest = RunSession.issue_capability
+      create_run_and_session(run: create_run(prefix: "mcp-tools", **attributes)).last.update!(capability_token_digest: digest)
+      token
+    end
+
+    it "lists and serves every tool for a job queued without sessionTools" do
+      token = token_for
+      names = call_rpc(token, { method: "tools/list" }).dig("result", "tools").map { |tool| tool["name"] }
+      expect(names).to match_array(Orchestrator::RunMcpServer::TOOLS.map(&:tool_name))
+
+      answer = call_rpc(token, { method: "tools/call", params: { name: "list_workspaces", arguments: {} } })
+      expect(answer["error"]).to be_nil
+    end
+
+    context "queued with sessionTools report" do
+      let(:token) { token_for(job_config: { "session_tools" => "report" }) }
+
+      it "lists only report_idle, job_finished and the permission prompt, and its instructions name no other tool" do
+        names = call_rpc(token, { method: "tools/list" }).dig("result", "tools").map { |tool| tool["name"] }
+        expect(names).to match_array(report_tools)
+
+        server = Orchestrator::RunMcpServer.build(server_context: {}, report_only: true)
+        expect(server.instructions).to include("report_idle", "job_finished")
+        expect(server.instructions).not_to match(/queue_run|list_runs|get_run|list_workspaces|send_session_message/)
+      end
+
+      %w[queue_run list_runs get_run list_workspaces send_session_message].each do |name|
+        it "refuses a tools/call of #{name}" do
+          answer = call_rpc(token, { method: "tools/call", params: { name:, arguments: {} } })
+
+          expect(answer["error"]).to be_present
+          expect(answer["result"]).to be_nil
+        end
+      end
+
+      it "still serves report_idle" do
+        answer = call_rpc(token, { method: "tools/call", params: { name: "report_idle", arguments: { outcome: "done", summary: "finished" } } })
+
+        expect(answer.dig("result", "isError")).to be_falsey
+      end
+
+      it "cannot be widened by the request: a call naming another job's key or sessionTools gets no more tools" do
+        answer = call_rpc(token, { method: "tools/call", params: { name: "queue_run", arguments: { task: "x", workspace: "w", sessionTools: "all" } } })
+
+        expect(answer["error"]).to be_present
+      end
+    end
+  end
+
   describe "job_finished acknowledgment" do
     let(:token) { RunSession.issue_capability.first }
     let(:run) { create_run(prefix: "mcp-finalization", branch_name: "paneyard/finished", worktree_name: "finished") }
