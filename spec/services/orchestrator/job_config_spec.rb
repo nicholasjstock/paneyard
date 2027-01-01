@@ -40,6 +40,30 @@ RSpec.describe Orchestrator::JobConfig do
     expect(described_class.build!(instructions: "fine", from_run: true)[:job_config]).to eq("instructions" => "fine")
   end
 
+  it "stores sessionTools report and the extra MCP servers a job gets, and nothing for the defaults" do
+    expect(described_class.build!(session_tools: "report", extra_mcp_servers: [ "operator", "operator", " a-b " ])[:job_config])
+      .to eq("session_tools" => "report", "extra_mcp_servers" => [ "operator", "a-b" ])
+    expect(described_class.build!(extra_mcp_servers: [])[:job_config]).to eq("extra_mcp_servers" => [])
+    expect(described_class.build!(session_tools: "all")[:job_config]).to eq({})
+    expect(described_class.build!(session_tools: "")[:job_config]).to eq({})
+  end
+
+  it "refuses an unknown sessionTools, a malformed extraMcpServers, and either from a run session" do
+    expect { described_class.build!(session_tools: "some") }.to raise_error(described_class::Invalid, /sessionTools/)
+    expect { described_class.build!(extra_mcp_servers: "operator") }.to raise_error(described_class::Invalid, /extraMcpServers/)
+    expect { described_class.build!(extra_mcp_servers: [ 1 ]) }.to raise_error(described_class::Invalid, /extraMcpServers/)
+    expect { described_class.build!(extra_mcp_servers: [ "a b" ]) }.to raise_error(described_class::Invalid, /may only use/)
+    expect { described_class.build!(session_tools: "report", from_run: true) }.to raise_error(described_class::Invalid, /only the operator/)
+    expect { described_class.build!(extra_mcp_servers: [], from_run: true) }.to raise_error(described_class::Invalid, /only the operator/)
+    expect(described_class.build!(session_tools: "all", from_run: true)[:job_config]).to eq({})
+  end
+
+  it "gives a successor the sessionTools and extra servers of its job" do
+    run = create_run(prefix: "chain-small", **described_class.build!(finish_policy: "local_handoff", successors: 1,
+      session_tools: "report", extra_mcp_servers: [ "operator" ]))
+    expect(described_class.for_successor(run)[:job_config]).to eq("session_tools" => "report", "extra_mcp_servers" => [ "operator" ])
+  end
+
   it "gives a successor the same configuration with one successor fewer" do
     run = create_run(prefix: "chain", **described_class.build!(finish_policy: "local_handoff", successors: 1, instructions: "Same"))
     expect(described_class.for_successor(run)).to eq(execution_mode: "interactive", finish_policy: "local_handoff",

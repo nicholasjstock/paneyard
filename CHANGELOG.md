@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 The first public version. It includes:
 
+### A small tool set for a job's session
+
+- `queue_run`'s `sessionTools` (operator-only): `report` gives the job's `/mcp/run` only `report_idle`, `job_finished` and the permission prompt. The other tools are not listed and are refused when called, decided by the capability's own run; the server instructions and prompt name only what the session has. Default `all`, as before. Inherited by a local handoff's successor and shown in `get_run`'s `jobConfig`.
+- `queue_run`'s `extraMcpServers` (operator-only): which of the instance's extra MCP servers a job gets, by name (default all). Each server's environment also gets the job's `clientKey` as `PANEYARD_CLIENT_KEY` when it has one.
+
 ### Command sessions
 
 - A run with no agent ([docs/operating.md](./docs/operating.md#command-sessions)): `queue_run` with `kind: "command"` (operator-only) runs `command` with `sh -c` in a `git clone --shared` of the workspace detached at `ref` (a branch, commit, or an origin ref such as `refs/pull/N/head`), in its own process group (`script/command_session`), with its log, `$PANEYARD_OUT` for result files, `env`, and with `port: true` a free port in `$PORT`. Nothing merges back. It ends with its exit status, at its timeout (default 60 minutes, a day for `longLived`/`port`), or by `cancel_run`, which kills its whole process group.

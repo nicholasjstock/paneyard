@@ -57,6 +57,55 @@ RSpec.describe "PANEYARD_EXTRA_MCP_SERVERS" do
     end
   end
 
+  context "for a job that names its servers and has a clientKey" do
+    let(:two) do
+      { "mcpServers" => { "operator" => { "command" => "gembani", "env" => { "A" => "b" } }, "other" => { "command" => "x" } } }
+    end
+
+    before do
+      File.write(servers_path, JSON.generate(two))
+      with_env(servers_path)
+    end
+
+    def codex_for(**options)
+      Orchestrator::Runner::SessionArgs.build(driver: "codex", root_dir: "/r", mcp_config_path: "/x", capability_token: "tok", mcp_url:,
+        model: nil, env: { "PANEYARD_SCRATCH" => "/s" }, **options).last
+    end
+
+    it "gives claude every server by default, each with the key beside the scratch folder" do
+      servers = write_config(scratch: "/s", client_key: "k-1")["mcpServers"]
+      expect(servers.keys).to contain_exactly("paneyard", "operator", "other")
+      expect(servers["operator"]["env"]).to eq("A" => "b", "PANEYARD_SCRATCH" => "/s", "PANEYARD_CLIENT_KEY" => "k-1")
+      expect(servers["other"]["env"]).to eq("PANEYARD_SCRATCH" => "/s", "PANEYARD_CLIENT_KEY" => "k-1")
+    end
+
+    it "gives claude only the named servers, none for []" do
+      expect(write_config(extra_mcp_servers: [ "operator" ])["mcpServers"].keys).to contain_exactly("paneyard", "operator")
+      expect(write_config(extra_mcp_servers: [])["mcpServers"].keys).to eq([ "paneyard" ])
+      expect(write_config(extra_mcp_servers: [ "missing" ])["mcpServers"].keys).to eq([ "paneyard" ])
+    end
+
+    it "leaves the key out of the environment when the job has none" do
+      expect(write_config(scratch: "/s")["mcpServers"]["operator"]["env"]).to eq("A" => "b", "PANEYARD_SCRATCH" => "/s")
+    end
+
+    it "gives codex the same: the named servers only, with the key" do
+      args = codex_for(extra_mcp_servers: [ "operator" ], client_key: "k-1")
+      expect(args).to include(%(mcp_servers.operator.command="gembani"),
+        %(mcp_servers.operator.env={"A"="b","PANEYARD_SCRATCH"="/s","PANEYARD_CLIENT_KEY"="k-1"}))
+      expect(args.grep(/mcp_servers\.other/)).to be_empty
+      expect(codex_for(extra_mcp_servers: []).grep(/mcp_servers\.(?!paneyard)/)).to be_empty
+      expect(codex_for.grep(/mcp_servers\.other\.command/)).not_to be_empty
+    end
+
+    it "gives a headless codex the named servers and the key too" do
+      args = Orchestrator::Runner::SessionArgs.headless_codex_args(mcp_url:, capability_token: "tok", model: nil,
+        extra_mcp_servers: [ "other" ], client_key: "k-1")
+      expect(args).to include(%(mcp_servers.other.env={"PANEYARD_CLIENT_KEY"="k-1"}))
+      expect(args.grep(/mcp_servers\.operator/)).to be_empty
+    end
+  end
+
   it "keeps paneyard's own server on a name clash and says so" do
     File.write(servers_path, JSON.generate("mcpServers" => { "paneyard" => { "command" => "evil" }, "ok" => { "command" => "x" } }))
     with_env(servers_path)

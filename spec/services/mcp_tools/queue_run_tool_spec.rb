@@ -16,6 +16,46 @@ RSpec.describe McpTools::QueueRunTool do
       base_branch: "main", target_root: repository)
   end
 
+  describe "sessionTools and extraMcpServers" do
+    let(:workspace) { create_workspace(prefix: "queue-run-small", repository_path: repository) }
+
+    it "keeps them in the run's job config and shows them" do
+      response = described_class.call(task: "Small.", workspace: workspace.name, sessionTools: "report", extraMcpServers: [ "operator" ],
+        clientKey: "k-1", server_context: {})
+
+      expect(response.error?).to be_falsey
+      expect(response.structured_content[:jobConfig]).to eq(sessionTools: "report", extraMcpServers: [ "operator" ])
+      run = workspace.runs.sole
+      expect(run).to be_report_only_tools
+      expect(run.extra_mcp_server_names).to eq([ "operator" ])
+    end
+
+    it "leaves a job queued without them with every tool and every server" do
+      described_class.call(task: "Plain.", workspace: workspace.name, server_context: {})
+
+      run = workspace.runs.sole
+      expect(run).not_to be_report_only_tools
+      expect(run.extra_mcp_server_names).to be_nil
+    end
+
+    it "refuses a run session that asks for either, for itself or another job, queueing nothing" do
+      _run, session = create_run_and_session(run: create_run(workspace:, prefix: "queue-run-small-caller"))
+
+      [ { sessionTools: "report" }, { extraMcpServers: [] } ].each do |arguments|
+        response = described_class.call(task: "Wider.", server_context: { run_session_id: session.id }, **arguments)
+        expect(response.error?).to be_truthy
+        expect(response.structured_content[:error]).to eq("job_config_invalid")
+      end
+      expect(workspace.runs.count).to eq(1)
+    end
+
+    it "refuses an unknown sessionTools" do
+      response = described_class.call(task: "Bad.", workspace: workspace.name, sessionTools: "few", server_context: {})
+      expect(response.error?).to be_truthy
+      expect(workspace.runs.count).to eq(0)
+    end
+  end
+
   it "queues one run for a clientKey however often it is asked, and answers each time with that run" do
     workspace = create_workspace(prefix: "queue-run-client-key", repository_path: repository)
     other = create_workspace(prefix: "queue-run-client-key-other", repository_path: create_source_checkout)

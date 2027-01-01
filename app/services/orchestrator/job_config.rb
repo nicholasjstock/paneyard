@@ -29,6 +29,14 @@ module Orchestrator
   #   successors      how many follow-up jobs a local handoff may queue, in a
   #                   chain (each successor gets one fewer).
   #   timeoutMinutes  ends a session still holding its slot after this long.
+  #   sessionTools    all (default): the session's /mcp/run has every tool
+  #                   (queue_run, list_runs, get_run, list_workspaces,
+  #                   send_session_message too). report: only report_idle,
+  #                   job_finished and the permission prompt
+  #                   (RunMcpServer::REPORT_TOOLS), enforced on the server.
+  #   extraMcpServers names of the instance's extra MCP servers
+  #                   (Runner::ExtraMcpServers) this job gets; default all,
+  #                   [] none.
   #   backend         herdr (default) or process (SessionBackend,
   #                   docs/process-backend.md): a detached headless CLI with
   #                   no herdr. Already resolved against the workspace and
@@ -47,6 +55,8 @@ module Orchestrator
     MAX_INSTRUCTIONS = 20_000
     MAX_ARTIFACTS = 50
     MAX_SUCCESSORS = 10
+    SESSION_TOOLS = %w[all report].freeze
+    MAX_EXTRA_MCP_SERVERS = 50
     MAX_TIMEOUT_MINUTES = 7 * 24 * 60
     # A headless session nobody is watching gets a ceiling unless the caller
     # names one.
@@ -61,7 +71,7 @@ module Orchestrator
 
     # Returns the run attributes: { execution_mode:, finish_policy:, job_config: }.
     def build!(instructions: nil, finish_policy: nil, mode: nil, artifacts: nil, successors: nil, timeout_minutes: nil, herdr_session: nil,
-               backend: nil, from_run: false)
+               backend: nil, session_tools: nil, extra_mcp_servers: nil, from_run: false)
       mode = mode.presence || "interactive"
       finish_policy = finish_policy.presence || "operator_review"
       raise Invalid, "mode must be one of #{Run::EXECUTION_MODES.join(', ')}" unless Run::EXECUTION_MODES.include?(mode)
@@ -73,6 +83,10 @@ module Orchestrator
       artifacts = artifact_patterns!(artifacts)
       successors = integer!(successors, "successors", 0..MAX_SUCCESSORS) || 0
       timeout_minutes = integer!(timeout_minutes, "timeoutMinutes", 1..MAX_TIMEOUT_MINUTES)
+      session_tools = session_tools.to_s.strip.presence || "all"
+      raise Invalid, "sessionTools must be one of #{SESSION_TOOLS.join(', ')}" unless SESSION_TOOLS.include?(session_tools)
+
+      extra_mcp_servers = extra_mcp_server_names!(extra_mcp_servers)
       backend = SessionBackend.validate!(backend.presence || SessionBackend::DEFAULT)
       if backend == "process" && (mode != "interactive" || herdr_session.present?)
         raise Invalid, "mode headless and herdrSession need herdr, and a process-backend job has none: drop them (a " \
@@ -89,12 +103,17 @@ module Orchestrator
           "off through job_finished's successor when its own job allows it"
       end
 
+      if from_run && (session_tools != "all" || !extra_mcp_servers.nil?)
+        raise Invalid, "only the operator (/mcp/admin) can set sessionTools or extraMcpServers; a run session cannot narrow or widen another job's"
+      end
+
       {
         execution_mode: mode, finish_policy:,
         job_config: {
           "instructions" => instructions.presence, "artifacts" => artifacts.presence,
           "successors" => (successors if successors.positive?), "timeout_minutes" => timeout_minutes, "herdr_session" => herdr_session,
-          "backend" => (backend unless backend == SessionBackend::DEFAULT)
+          "backend" => (backend unless backend == SessionBackend::DEFAULT),
+          "session_tools" => (session_tools unless session_tools == "all"), "extra_mcp_servers" => extra_mcp_servers
         }.compact
       }
     end
@@ -139,6 +158,21 @@ module Orchestrator
         end
       end
       patterns
+    end
+
+    # nil (all of the instance's servers) or a list of names, as
+    # Runner::ExtraMcpServers takes them.
+    def extra_mcp_server_names!(names)
+      return nil if names.nil?
+      raise Invalid, "extraMcpServers must be a list of server names" unless names.is_a?(Array) && names.all?(String)
+
+      names = names.map(&:strip).uniq
+      raise Invalid, "at most #{MAX_EXTRA_MCP_SERVERS} extraMcpServers" if names.size > MAX_EXTRA_MCP_SERVERS
+      if (bad = names.find { |name| !name.match?(/\A[A-Za-z0-9_-]+\z/) })
+        raise Invalid, "extraMcpServers name #{bad.inspect} may only use letters, digits, - and _"
+      end
+
+      names
     end
 
     def integer!(value, name, range)

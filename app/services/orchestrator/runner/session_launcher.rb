@@ -109,7 +109,8 @@ module Orchestrator
         when "claude"
           SessionArgs.write_claude_mcp_config(mcp_config_path, spec[:capability_token], mcp_url: spec.fetch(:mcp_url),
             mcp_endpoint: spec.fetch(:mcp_endpoint, "run"),
-            scratch: (Scratch.create!(runtime_root, spec.fetch(:run_id)) if spec.fetch(:mcp_endpoint, "run") == "run"))
+            scratch: (Scratch.create!(runtime_root, spec.fetch(:run_id)) if spec.fetch(:mcp_endpoint, "run") == "run"),
+            client_key: spec[:client_key], extra_mcp_servers: spec[:extra_mcp_servers])
         when "opencode"
           # opencode's MCP config travels via XDG_CONFIG_HOME; for herdr
           # interactive sessions the pane has no env from Paneyard and uses
@@ -336,7 +337,8 @@ module Orchestrator
           driver: spec.fetch(:driver), root_dir: spec.fetch(:cwd), mcp_config_path:,
           capability_token: spec[:capability_token], mcp_url: spec.fetch(:mcp_url),
           model: spec.fetch(:model), resume_session_id: spec[:resume_session_id], mcp_endpoint: spec.fetch(:mcp_endpoint, "run"),
-          env: scratch ? Scratch.env(scratch, brief_dir: spec[:brief_dir]) : {}
+          env: scratch ? Scratch.env(scratch, brief_dir: spec[:brief_dir]) : {},
+          extra_mcp_servers: spec[:extra_mcp_servers], client_key: spec[:client_key]
         )
       end
 

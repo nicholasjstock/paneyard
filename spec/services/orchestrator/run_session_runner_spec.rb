@@ -66,6 +66,17 @@ RSpec.describe Orchestrator::RunSessionRunner do
     allow(Orchestrator::Runner::Herdr).to receive(:pane_process_info) { launched ? running_agent_info : idle_shell_info }
   end
 
+  describe "the session spec's extra MCP servers" do
+    it "carries the job's server names and clientKey, and nothing for an ordinary job" do
+      plain = described_class.send(:session_spec, run:, session: RunSession.new, capability_token: "t", prompt: "p")
+      expect(plain.keys).not_to include(:extra_mcp_servers, :client_key)
+
+      run.update!(client_key: "k-1", job_config: { "extra_mcp_servers" => [ "operator" ] })
+      small = described_class.send(:session_spec, run:, session: RunSession.new, capability_token: "t", prompt: "p")
+      expect(small).to include(extra_mcp_servers: [ "operator" ], client_key: "k-1")
+    end
+  end
+
   describe ".start!" do
     let(:editor_layout) { "tabs:\n  - panes: [agent, { name: editor, command: nvim ., split: { of: agent } }]\n" }
 

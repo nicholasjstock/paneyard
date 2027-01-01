@@ -39,12 +39,12 @@ module Orchestrator
       # per-session directory Paneyard writes before launch; the process
       # backend sets that env var on the spawned process directly.
       def build(driver:, root_dir:, mcp_config_path:, capability_token:, mcp_url:, model:, resume_session_id: nil, mcp_endpoint: "run",
-        env: {})
+        env: {}, extra_mcp_servers: nil, client_key: nil)
         raise ArgumentError, "unsupported MCP endpoint: #{mcp_endpoint.inspect}" unless MCP_ENDPOINTS.include?(mcp_endpoint)
 
         case driver
         when "claude" then [ "claude", claude_args(root_dir:, mcp_config_path:, resume_session_id:, model:) + claude_env_args(env) ]
-        when "codex" then [ "codex", codex_args(root_dir:, mcp_url:, capability_token:, resume_session_id:, model:, mcp_endpoint:, env:) ]
+        when "codex" then [ "codex", codex_args(root_dir:, mcp_url:, capability_token:, resume_session_id:, model:, mcp_endpoint:, env:, extra_mcp_servers:, client_key:) ]
         when "opencode" then [ "opencode", opencode_args(root_dir:, model:, resume_session_id:) ]
         else raise ArgumentError, "unsupported driver: #{driver.inspect}"
         end
@@ -117,8 +117,9 @@ module Orchestrator
       #
       # A lobby's codex (mcp_endpoint "admin") gets /mcp/admin and no
       # http_headers override at all: that endpoint takes no credentials.
-      def codex_args(root_dir:, mcp_url:, capability_token:, model:, resume_session_id: nil, mcp_endpoint: "run", env: {})
-        config_args = codex_config_args(mcp_url:, capability_token:, mcp_endpoint:, scratch: env[ExtraMcpServers::SCRATCH_ENV]) + codex_env_args(env)
+      def codex_args(root_dir:, mcp_url:, capability_token:, model:, resume_session_id: nil, mcp_endpoint: "run", env: {}, extra_mcp_servers: nil, client_key: nil)
+        config_args = codex_config_args(mcp_url:, capability_token:, mcp_endpoint:, scratch: env[ExtraMcpServers::SCRATCH_ENV],
+          client_key:, extra_mcp_servers:) + codex_env_args(env)
         sandbox_args = [ "-s", "danger-full-access" ]
 
         if resume_session_id
@@ -143,23 +144,23 @@ module Orchestrator
         [ "-c", "shell_environment_policy.set={#{env.map { |key, value| "#{key}=#{value.to_json}" }.join(',')}}" ]
       end
 
-      def codex_config_args(mcp_url:, capability_token:, mcp_endpoint: "run", scratch: nil)
+      def codex_config_args(mcp_url:, capability_token:, mcp_endpoint: "run", scratch: nil, client_key: nil, extra_mcp_servers: nil)
         [
           %(mcp_servers.paneyard.url=#{"#{mcp_url}/#{mcp_endpoint}".to_json}),
           *(mcp_endpoint == "run" ? [ %(mcp_servers.paneyard.http_headers={Authorization=#{"Bearer #{capability_token}".to_json}}) ] : []),
           %(mcp_servers.paneyard.default_tools_approval_mode="approve"),
           "check_for_update_on_startup=false",
-          *codex_extra_server_overrides(scratch)
+          *codex_extra_server_overrides(scratch, client_key:, names: extra_mcp_servers)
         ].flat_map { |override| [ "-c", override ] }
       end
 
       # PANEYARD_EXTRA_MCP_SERVERS' servers as codex -c overrides. PANEYARD_SCRATCH
       # is forwarded from codex's own environment (env_vars) and, when the
       # job's folder is known, also set outright.
-      def codex_extra_server_overrides(scratch)
-        ExtraMcpServers.load.flat_map do |name, server|
+      def codex_extra_server_overrides(scratch, client_key: nil, names: nil)
+        ExtraMcpServers.for_job(names:, scratch:, client_key:).flat_map do |name, server|
           prefix = "mcp_servers.#{name}"
-          env = (server["env"] || {}).merge(scratch ? { ExtraMcpServers::SCRATCH_ENV => scratch } : {})
+          env = server["env"] || {}
           [
             %(#{prefix}.command=#{server["command"].to_json}),
             *(server["args"] ? [ %(#{prefix}.args=#{server["args"].to_json}) ] : []),
@@ -197,8 +198,9 @@ module Orchestrator
       # 0.171 `codex exec resume --help`). In exec mode codex never asks for
       # approval: with -s danger-full-access there is nothing to ask, and
       # there is no hook to send a question anywhere (docs/process-backend.md).
-      def headless_codex_args(mcp_url:, capability_token:, model:)
-        [ "exec", "--json", *model_args("--model", model), "-s", "danger-full-access", *codex_config_args(mcp_url:, capability_token:) ]
+      def headless_codex_args(mcp_url:, capability_token:, model:, extra_mcp_servers: nil, client_key: nil)
+        [ "exec", "--json", *model_args("--model", model), "-s", "danger-full-access",
+          *codex_config_args(mcp_url:, capability_token:, client_key:, extra_mcp_servers:) ]
       end
 
       # No model means the CLI's own configured default: leave the flag out.
@@ -210,14 +212,13 @@ module Orchestrator
       # headers, since that endpoint takes no credentials.
       #
       # PANEYARD_EXTRA_MCP_SERVERS' servers (ExtraMcpServers) go in beside
-      # paneyard, each with the job's PANEYARD_SCRATCH in its environment
-      # (`scratch`, when it has a folder).
-      def write_claude_mcp_config(path, capability_token, mcp_url:, mcp_endpoint: "run", scratch: nil)
+      # paneyard, each with the job's PANEYARD_SCRATCH (`scratch`, when it has
+      # a folder) and PANEYARD_CLIENT_KEY (`client_key`, when it has one) in its
+      # environment; `extra_mcp_servers` names the ones it gets (nil: all).
+      def write_claude_mcp_config(path, capability_token, mcp_url:, mcp_endpoint: "run", scratch: nil, client_key: nil, extra_mcp_servers: nil)
         server = { "type" => "http", "url" => "#{mcp_url}/#{mcp_endpoint}" }
         server["headers"] = { "Authorization" => "Bearer #{capability_token}" } if mcp_endpoint == "run"
-        extra = ExtraMcpServers.load.transform_values do |entry|
-          scratch ? entry.merge("env" => (entry["env"] || {}).merge(ExtraMcpServers::SCRATCH_ENV => scratch)) : entry
-        end
+        extra = ExtraMcpServers.for_job(names: extra_mcp_servers, scratch:, client_key:)
         config = { "mcpServers" => extra.merge("paneyard" => server) }
         File.write(path, "#{JSON.pretty_generate(config)}\n")
         File.chmod(0o600, path)
