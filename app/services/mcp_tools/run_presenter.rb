@@ -185,18 +185,38 @@ module McpTools
       }.compact
     end
 
-    # get_run's transcriptFrom: the live session's transcript from that
-    # position on, with the position to ask for next and what the agent is
-    # doing now (Runner::Process.transcript), for `paneyard attach`.
+    # get_run's transcriptFrom: a process-backend session's transcript from
+    # that position on, with the position to ask for next and what the agent
+    # is doing now (Runner::Process.transcript), for `paneyard attach`. The
+    # live session's, else the latest one's: an ended run's stays readable.
     def transcript(run, from:)
-      session = run.live_session
-      # A command session's log stays readable once it has ended.
-      session ||= run.latest_session if run.command?
-      return unless run.process_backend? && session && !session.pane_gone?
+      session = readable_session(run)
+      return unless session && (run.command? || run.process_backend?)
 
       Orchestrator::RunSessionRunner.transcript(session, from:)
     rescue Orchestrator::Runner::Error
       nil
+    end
+
+    # get_run's eventsFrom: the session's structured events from that position
+    # on (docs/session-events.md), live or ended; a tool call's `input` keeps
+    # its keys as the CLI wrote them, whatever the wire's casing.
+    def events(run, from:)
+      session = readable_session(run)
+      return if !session || run.command?
+
+      answer = Orchestrator::RunSessionRunner.events(session, from:)
+      answer&.merge("events" => answer.fetch("events").map do |event|
+        event["input"].is_a?(Hash) ? event.merge("input" => Orchestrator::WireFormat::Verbatim[event["input"]]) : event
+      end)
+    rescue Orchestrator::Runner::Error => error
+      { "schema" => 1, "from" => from.to_i, "next" => from.to_i, "events" => [], "agent_status" => nil, "exited" => nil,
+        "source" => nil, "reason" => error.message }
+    end
+
+    def readable_session(run)
+      session = run.live_session || run.latest_session
+      session if session && (session.herdr_pane_id.present? || session.herdr_workspace_id.present?)
     end
 
     def transcript_tail(run)

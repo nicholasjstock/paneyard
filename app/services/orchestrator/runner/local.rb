@@ -348,6 +348,21 @@ module Orchestrator
         Process.transcript(runtime_root, pane_id, from:) if Process.own?(pane_id)
       end
 
+      # The session's structured events from position `from` on
+      # (SessionEvents, docs/session-events.md), for a running or an ended
+      # session: { schema, from, next, events, agent_status, exited, source }.
+      # A process-backend session reads its own stream; a herdr one the CLI's
+      # own session log (CliLogs: `run_id`, `driver`, `cwd`, `cli_session_id`,
+      # `since` name it, `live` says the session still runs), else answers
+      # no events with a `reason`. nil for a command session and for a
+      # process session that is not here.
+      def events(pane_id, from:, run_id: nil, driver: nil, cwd: nil, cli_session_id: nil, since: nil, live: true)
+        return nil if Command.own?(pane_id)
+        return Process.events(runtime_root, pane_id, from:) if Process.own?(pane_id)
+
+        CliLogs.events(runtime_root:, run_id:, driver:, cwd:, cli_session_id:, since:, live:, from:)
+      end
+
       def process_alive?(pid)
         ::Process.kill(0, pid)
         true
