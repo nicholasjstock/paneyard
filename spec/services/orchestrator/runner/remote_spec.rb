@@ -12,6 +12,20 @@ RSpec.describe Orchestrator::Runner::Remote do
     described_class.new(name: "mac", url:)
   end
 
+  it "reads a process session's events over the wire, as they are in process" do
+    dir = Orchestrator::Runner::Process.session_dir(runtime_root, "process//w-1a2b3c")
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, "events.jsonl"), %({"type":"paneyard_input","at":"2027-01-01T00:00:00Z","chars":2,"text":"hi"}\n{"type":"paneyard_exit","status":0}\n))
+
+    with_runner_endpoint(runner: local) do |url|
+      answer = remote(url).events("process//w-1a2b3c", from: 0)
+
+      expect(answer).to eq(local.events("process//w-1a2b3c", from: 0))
+      expect(answer).to include("schema" => 1, "next" => 3, "exited" => true, "source" => "process_stream")
+      expect(remote(url).events("w1:p1", from: 0, driver: "claude", cwd: "/nowhere", live: false)).to include("source" => nil, "reason" => String)
+    end
+  end
+
   it "answers Local's methods with Local's plain data, binary attachments included" do
     repository = create_source_checkout
 

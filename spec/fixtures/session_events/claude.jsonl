@@ -1,0 +1,12 @@
+{"type":"paneyard_input","at":"2027-01-01T10:00:00Z","chars":24,"text":"Fix the failing spec.\nGo."}
+{"type":"system","subtype":"init","session_id":"sess-1","model":"claude-haiku-4-5"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I will look at the spec."},{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"spec/a_spec.rb"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"describe A do\nend"}]}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm","signature":"x"},{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"bundle exec rspec spec/a_spec.rb"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_2","is_error":true,"content":"1 failure"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Fixed."}]}}
+{"type":"result","subtype":"success","total_cost_usd":0.0123,"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":5,"cache_creation_input_tokens":7},"result":"Fixed.","session_id":"sess-1"}
+this is not json
+{"type":"paneyard_input","at":"2027-01-01T10:05:00Z","chars":5,"text":"Again"}
+{"type":"result","subtype":"error_during_execution","total_cost_usd":0.02,"usage":{"input_tokens":1,"output_tokens":2},"result":"boom","session_id":"sess-1"}
+{"type":"paneyard_exit","status":0}

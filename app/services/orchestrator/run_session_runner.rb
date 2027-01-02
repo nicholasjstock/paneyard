@@ -399,11 +399,42 @@ module Orchestrator
     end
 
     # A process-backend session's transcript from position `from` on
-    # (Runner::Process.transcript), read on the run's runner.
+    # (Runner::Process.transcript), read on the run's runner, live or ended:
+    # its session directory outlives it, and the id it names is kept in
+    # herdr_workspace_id when the pane id is cleared.
     def transcript(session, from:)
-      return nil if session.pane_gone?
+      id = session_id(session) or return nil
 
-      runner_for(session).transcript(session.herdr_pane_id, from:)
+      ended_answer(session, runner_for(session).transcript(id, from:))
+    end
+
+    # The session's structured events from position `from` on
+    # (Runner::SessionEvents, docs/session-events.md), live or ended. The
+    # runner answers from what is on its disk; what only the orchestrator
+    # knows (a herdr session's agent status and whether it is over) is added.
+    def events(session, from:)
+      run = session.run
+      answer = runner_for(session).events(
+        session_id(session), from:, run_id: run.run_id, driver: session.driver, cwd: run.target_root,
+        cli_session_id: session.cli_session_id, since: (session.started_at || session.created_at)&.utc&.iso8601, live: session.live?
+      )
+      return nil unless answer
+
+      answer["agent_status"] ||= session.agent_status
+      answer["exited"] = session.ended? if answer["exited"].nil?
+      ended_answer(session, answer)
+    end
+
+    # A session that was closed is over, whether or not its stream got to say
+    # so (closing kills the process mid-turn): exited, and nothing working.
+    def ended_answer(session, answer)
+      return answer unless answer && session.ended?
+
+      answer.merge("exited" => true, "agent_status" => "idle")
+    end
+
+    def session_id(session)
+      session.herdr_pane_id.presence || session.herdr_workspace_id.presence
     end
 
     # Ends the session for real. An interactive CLI never exits on its own

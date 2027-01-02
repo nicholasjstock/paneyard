@@ -342,9 +342,30 @@ module Orchestrator
           "exited" => !read_events(dir)[:exit_status].nil? }
       end
 
+      # The transcript's lines: the session's normalized events
+      # (SessionEvents), rendered. There is no second parser of the stream.
       def rendered_lines(dir)
-        Dir.glob(File.join(dir, "events*.jsonl")).sort_by { |path| [ path.end_with?("events.jsonl") ? 1 : 0, path ] }
-          .flat_map { |path| File.foreach(path).flat_map { |line| render(line) } }
+        SessionEvents.lines(SessionEvents.collect(event_files(dir), launches: false))
+      end
+
+      # The session's streams in the order they happened: each retired
+      # attempt's (events-<ts>.jsonl, sorted by its timestamp), then the live
+      # events.jsonl.
+      def event_files(dir)
+        Dir.glob(File.join(dir, "events*.jsonl")).sort_by { |path| [ path.end_with?("/events.jsonl") ? 1 : 0, path ] }
+      end
+
+      # `get_run`'s eventsFrom: the session's structured events from position
+      # `from` on (SessionEvents, docs/session-events.md), for a running
+      # session or an ended one, from the same files as the transcript. nil
+      # when there is no such session here.
+      def events(runtime_root, id, from:)
+        dir = session_dir(runtime_root, id)
+        return nil unless File.directory?(dir)
+
+        read = SessionEvents.read(event_files(dir), from:)
+        { "schema" => SessionEvents::SCHEMA, **read, "agent_status" => state(runtime_root, id)["agent_status"],
+          "exited" => !read_events(dir)[:exit_status].nil?, "source" => "process_stream" }
       end
 
       # Stops the session's process group, if it still runs. The session
@@ -443,74 +464,6 @@ module Orchestrator
         event.is_a?(Hash) ? event : nil
       rescue JSON::ParserError
         nil
-      end
-
-      RENDER_CHARS = 2000
-
-      def render(line)
-        event = parse(line)
-        return [ line.chomp ].reject(&:empty?) unless event
-
-        text = case event["type"]
-        when "paneyard_input" then "> #{event['text']}"
-        when "paneyard_turn_end" then "[turn process exited #{event['status']}]"
-        when "paneyard_exit" then "[session process exited #{event['status']}]"
-        when "system" then event["subtype"] == "init" ? "[#{event['model']} session #{event['session_id']}]" : nil
-        when "thread.started" then "[codex thread #{event['thread_id']}]"
-        when "assistant", "user" then render_message(event["message"])
-        when "result"
-          "[turn #{event['subtype']}#{event['total_cost_usd'] ? format(', total $%.4f', event['total_cost_usd']) : ''}]" \
-            "#{event['result'].present? && event['subtype'] != 'success' ? " #{event['result']}" : ''}"
-        when "item.completed" then render_codex_item(event["item"] || {})
-        when "turn.completed" then "[turn done: #{event.dig('usage', 'input_tokens')} in, #{event.dig('usage', 'output_tokens')} out]"
-        when "turn.failed", "error" then "[#{event['type']}: #{event.dig('error', 'message') || event['message']}]"
-        # opencode --format json events
-        when "step_start" then "[opencode #{event['sessionID']}]"
-        when "text" then event.dig("part", "text")
-        when "tool_use"
-          name = event.dig("part", "tool") || event.dig("part", "toolName")
-          "* #{name}"
-        when "step_finish"
-          tokens = event.dig("part", "tokens") || {}
-          total_cost = event.dig("part", "cost")
-          "[turn done: #{tokens['input']} in, #{tokens['output']} out#{total_cost ? format(', $%.4f', total_cost) : ''}]"
-        when "error"
-          err = event["error"] || {}
-          "[error: #{err.dig('data', 'message') || err['name']}]"
-        end
-        return [] if text.to_s.empty?
-
-        # An input is already cut to script/process_session's record of it.
-        (event["type"] == "paneyard_input" ? text : clip(text)).split("\n")
-      end
-
-      def render_message(message)
-        Array(message&.fetch("content", nil)).filter_map do |part|
-          next part if part.is_a?(String)
-
-          case part["type"]
-          when "text" then part["text"]
-          when "tool_use" then "* #{part['name']} #{clip(part['input'].to_json, 300)}"
-          when "tool_result"
-            content = part["content"].is_a?(Array) ? part["content"].filter_map { |c| c["text"] }.join("\n") : part["content"].to_s
-            "  -> #{clip(content, 500)}"
-          end
-        end.join("\n")
-      end
-
-      def render_codex_item(item)
-        case item["type"]
-        when "agent_message", "reasoning" then item["text"]
-        when "command_execution" then "$ #{item['command']}\n  -> #{clip(item['aggregated_output'].to_s, 500)}"
-        when "file_change" then "* changed #{Array(item['changes']).map { |c| c['path'] }.join(', ')}"
-        when "mcp_tool_call" then "* #{item['server']}.#{item['tool']}"
-        else "* #{item['type']}"
-        end
-      end
-
-      def clip(text, chars = RENDER_CHARS)
-        text = text.to_s
-        text.length > chars ? "#{text[0, chars]} [...]" : text
       end
 
       # --- processes ----------------------------------------------------------

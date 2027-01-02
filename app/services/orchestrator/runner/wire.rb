@@ -39,7 +39,7 @@ module Orchestrator
         ensure_checkout
         check_projects_dir check_project create_project
         switch_checkout checkout_branch open_checkout_workspace
-        open_session launch_agent agent_state send_prompt snapshot transcript process_alive? terminate
+        open_session launch_agent agent_state send_prompt snapshot transcript events process_alive? terminate
         close_workspace close_workspace! take_over_session notify stop_leftovers remove_scratch write_brief_files
         start_command command_state read_command_file
         available_models subscription_usage store_attachment attachments attachments_dir save_transcripts

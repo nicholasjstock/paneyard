@@ -82,9 +82,26 @@ RSpec.describe "a process-backend run's lifecycle", type: :request do
     expect(detail.dig("session", "usage")).to include("costUsd" => 0.025)
     expect(detail.dig("session", "attach", "command")).to eq("paneyard attach #{run.run_id}")
 
+    # Structured events, paged by position while the session runs.
+    live = mcp_call("/mcp/admin", "get_run", runId: run.run_id, workspace: workspace.name, eventsFrom: 0).fetch("events")
+    expect(live).to include("schema" => 1, "from" => 0, "source" => "process_stream", "agentStatus" => "idle", "exited" => false)
+    expect(live["events"].map { |e| e["seq"] }).to eq((0...live["next"]).to_a)
+    expect(live["events"].first).to include("kind" => "status", "state" => "launch", "attempt" => 1)
+    expect(live["events"].map { |e| e["kind"] }).to include("input", "message", "status")
+    expect(live["events"].find { |e| e["kind"] == "input" && e["text"].include?("parser.rb:42") }).to be_present
+    caught_up = mcp_call("/mcp/admin", "get_run", runId: run.run_id, workspace: workspace.name, eventsFrom: live["next"]).fetch("events")
+    expect(caught_up).to include("from" => live["next"], "next" => live["next"], "events" => [])
+
     expect(Orchestrator::SessionClose.call(run)).to include(worktree: "removed")
     expect(session.reload).to be_ended
     expect(session.last_screen).to include("parser.rb:42")
+
+    # An ended run is still readable: the events and the raw transcript.
+    ended = mcp_call("/mcp/admin", "get_run", runId: run.run_id, workspace: workspace.name, eventsFrom: 0, transcriptFrom: 0)
+    expect(ended["events"]).to include("source" => "process_stream", "exited" => true)
+    expect(ended["events"]["events"].first(live["next"]).map { |e| e["seq"] }).to eq((0...live["next"]).to_a)
+    expect(ended.dig("transcript", "lines")).to include(a_string_matching(/parser\.rb:42/))
+    expect(ended["transcript"]).to include("exited" => true)
     expect(wait_for { !alive?(session.pid) }).to be(true)
     expect(File.directory?(run.target_root)).to be(false)
     expect(Orchestrator::RunConcurrency.in_flight).to eq(0)
