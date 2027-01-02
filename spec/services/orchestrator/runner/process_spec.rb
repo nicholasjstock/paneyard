@@ -17,6 +17,34 @@ RSpec.describe Orchestrator::Runner::Process do
     File.write(File.join(dir, "events.jsonl"), events.map { |event| event.is_a?(String) ? event : JSON.generate(event) }.join("\n") + "\n")
   end
 
+  describe ".events" do
+    it "answers a running and an ended session's events, earlier attempts first, as the same positions" do
+      File.write(File.join(dir, "events-20270101T000000000000000.jsonl"),
+        %({"type":"paneyard_input","at":"2027-01-01T00:00:00Z","chars":1,"text":"a"}\n{"type":"paneyard_exit","status":1}\n))
+      stream({ "type" => "paneyard_input", "at" => "2027-01-01T00:01:00Z", "text" => "b" },
+        { "type" => "assistant", "message" => { "content" => [ { "type" => "text", "text" => "On it." } ] } })
+
+      running = described_class.events(runtime_root, id, from: 0)
+
+      expect(running).to include("schema" => 1, "from" => 0, "next" => 6, "agent_status" => "working", "exited" => false, "source" => "process_stream")
+      expect(running["events"].map { |e| e["state"] || e["kind"] }).to eq(%w[launch input exit launch input message])
+      expect(described_class.events(runtime_root, id, from: -1)).to include("from" => 5, "next" => 6)
+
+      File.open(File.join(dir, "events.jsonl"), "a") { |f| f.puts JSON.generate("type" => "paneyard_exit", "status" => 0) }
+      ended = described_class.events(runtime_root, id, from: 6)
+
+      expect(ended).to include("from" => 6, "next" => 7, "agent_status" => "idle", "exited" => true)
+      expect(ended["events"]).to eq([ { "seq" => 6, "at" => nil, "kind" => "status", "state" => "exit", "code" => 0 } ])
+      expect(described_class.events(runtime_root, "process//other-000000", from: 0)).to be_nil
+    end
+
+    it "gives the transcript's lines and its events from one parse of the files" do
+      stream({ "type" => "paneyard_input", "text" => "do it" }, { "type" => "assistant", "message" => { "content" => [ { "type" => "text", "text" => "ok" } ] } })
+
+      expect(described_class.transcript(runtime_root, id, from: 0)).to include("lines" => [ "> do it", "ok" ], "next" => 2)
+    end
+  end
+
   it "reads a claude session's id, status and cost back from its stream" do
     stream({ "type" => "paneyard_input", "text" => "do it" },
       { "type" => "system", "subtype" => "init", "session_id" => "abc", "model" => "claude-x" },

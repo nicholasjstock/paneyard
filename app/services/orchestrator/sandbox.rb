@@ -21,7 +21,9 @@ module Orchestrator
   #     never a real claude or codex;
   #   - CLI transcripts: copied only for a worktree under the sandbox root,
   #     and a moved run's written into a CLI's config only when that config
-  #     is under the root too (Runner::Transcripts.restore);
+  #     is under the root too (Runner::Transcripts.restore); a herdr
+  #     session's events (Runner::CliLogs) are read only from a worktree's
+  #     CLI log, or a saved copy, under the root;
   #   - moving a run (Runner::RunTransfer): only repositories under the root,
   #     and `git fetch origin` only from an origin inside it;
   #   - cloning a workspace onto a runner (Runner::Repositories

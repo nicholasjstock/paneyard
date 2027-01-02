@@ -322,6 +322,15 @@ that are not there, or never seeing ones that came back; and the herdr plugin
 calls `open_lobby` and `update_workspace_layout` by name. A refusal that names
 the reason and the alternative tells the client more than a missing tool.
 
+## Structured events
+
+`get_run`'s `eventsFrom` answers what a session did as typed events (messages,
+tool calls with their results, inputs, turn ends, exits), for a running or an
+ended session, read from its `events*.jsonl`: see
+[session-events.md](./session-events.md) for the schema, the caps and paging. The
+transcript lines below are rendered from the same events; `transcriptFrom` also
+answers for an ended session, since its directory stays.
+
 ## Watching a session: `paneyard attach <run>`
 
 `bin/paneyard attach <run>` (the plugin CLI, also `bin/herdr-plugin attach`)
