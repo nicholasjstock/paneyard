@@ -13,6 +13,11 @@ The first public version. It includes:
 - `queue_run`'s `sessionTools` (operator-only): `report` gives the job's `/mcp/run` only `report_idle`, `job_finished` and the permission prompt. The other tools are not listed and are refused when called, decided by the capability's own run; the server instructions and prompt name only what the session has. Default `all`, as before. Inherited by a local handoff's successor and shown in `get_run`'s `jobConfig`.
 - `queue_run`'s `extraMcpServers` (operator-only): which of the instance's extra MCP servers a job gets, by name (default all). Each server's environment also gets the job's `clientKey` as `PANEYARD_CLIENT_KEY` when it has one.
 
+### Session events
+
+- `get_run`'s `eventsFrom` (and the runner method `events`) answers a session's structured events, `{ schema, from, next, events, agentStatus, exited, source }` ([docs/session-events.md](./docs/session-events.md)): `message`, `thinking`, `input`, `tool_call`, `tool_result`, `status`, `note`, paged by a stable `seq`, with a cap per field and per read and `clipped` when cut. A process-backend session, running or ended (earlier launch attempts included), reads its `events*.jsonl`; a herdr session reads the CLI's own session log while it runs and the saved copy after, else answers no events with a `reason`.
+- `transcriptFrom` answers for an ended process-backend session too. The rendered transcript lines (`paneyard attach`, `transcriptTail`) are now rendered from the same events, with the same text except that a long assistant message is cut per part.
+
 ### Command sessions
 
 - A run with no agent ([docs/operating.md](./docs/operating.md#command-sessions)): `queue_run` with `kind: "command"` (operator-only) runs `command` with `sh -c` in a `git clone --shared` of the workspace detached at `ref` (a branch, commit, or an origin ref such as `refs/pull/N/head`), in its own process group (`script/command_session`), with its log, `$PANEYARD_OUT` for result files, `env`, and with `port: true` a free port in `$PORT`. Nothing merges back. It ends with its exit status, at its timeout (default 60 minutes, a day for `longLived`/`port`), or by `cancel_run`, which kills its whole process group.

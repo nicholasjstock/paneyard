@@ -8,8 +8,13 @@ module Orchestrator
   module WireFormat
     module_function
 
+    # A hash whose keys are data (a tool call's input), not field names:
+    # camelize_keys returns it as it is.
+    class Verbatim < Hash; end
+
     def camelize_keys(value)
       case value
+      when Verbatim then value
       when Hash
         value.each_with_object({}) { |(k, v), h| h[k.to_s.camelize(:lower).to_sym] = camelize_keys(v) }
       when Array

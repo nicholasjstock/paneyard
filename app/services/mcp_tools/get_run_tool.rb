@@ -21,12 +21,17 @@ module McpTools
           description: "A position in a process-backend session's transcript, or a command session's log: 0 for the " \
             "start, a previous answer's transcript.next to carry on, or negative for the last that many lines."
         },
+        eventsFrom: {
+          type: "integer",
+          description: "A position in the session's structured events: 0 for the start, a previous answer's events.next " \
+            "to carry on, or negative for the last that many events. At most 500 events per answer."
+        },
         outFile: { type: "string", description: "A command session only: the path of one of its out files (command.outFiles), relative to its out directory; returned as `outFile` ({ path, bytes, content, truncated, encoding? })." }
       },
       required: %w[runId]
     )
 
-    def self.call(runId:, server_context:, workspace: nil, transcriptFrom: nil, outFile: nil)
+    def self.call(runId:, server_context:, workspace: nil, transcriptFrom: nil, eventsFrom: nil, outFile: nil)
       run = WorkspaceResolution.run!(server_context:, run_id: runId, workspace:)
       # A command that ended since the reconciler last looked is shown ended.
       Orchestrator::CommandSession.refresh_and_complete!(run) if run.command?
@@ -37,6 +42,7 @@ module McpTools
         detail[:out_file] = Orchestrator::CommandSession.out_file(run, outFile)
       end
       detail[:transcript] = RunPresenter.transcript(run, from: transcriptFrom) unless transcriptFrom.nil?
+      detail[:events] = RunPresenter.events(run, from: eventsFrom) unless eventsFrom.nil?
 
       ToolResponse.structured(detail.compact)
     rescue ArgumentError => error
