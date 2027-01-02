@@ -6,17 +6,19 @@ commands:
 workflows:
   default:
     then:
+    - make
     - test
   build-only:
     then:
+    - make
     - publish
   light:
     max_fixes: 2
     then:
+    - make
     - test
     - publish
   deploy:
     description: "Installs the merged Paneyard as the herdr plugin, here and on the MacBook."
     "on": [ { event: pr_merged } ]
-    make: false
     then: [ { command: deploy } ]
